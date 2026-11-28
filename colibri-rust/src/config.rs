@@ -102,14 +102,6 @@ pub struct WeixinChannelConfig {
 }
 
 #[derive(Clone, Debug)]
-pub struct SpeechConfig {
-    pub backend: String,
-    pub base_url: String,
-    pub model: String,
-    pub api_key: String,
-}
-
-#[derive(Clone, Debug)]
 pub struct AgentConfig {
     pub model: ModelConfig,
     pub vision: VisionConfig,
@@ -121,7 +113,6 @@ pub struct AgentConfig {
     pub hardware: HardwareConfig,
     pub gateway: GatewayConfig,
     pub channels_weixin: WeixinChannelConfig,
-    pub speech: SpeechConfig,
     pub mcp_config_path: PathBuf,
     pub mcp_servers: serde_json::Value,
 }
@@ -197,14 +188,8 @@ impl Default for AgentConfig {
                 max_pending_inbound: 8,
                 max_concurrent_turns: 1,
             },
-            speech: SpeechConfig {
-                backend: "auto".into(),
-                base_url: String::new(),
-                model: "whisper-1".into(),
-                api_key: String::new(),
-            },
             mcp_config_path: PathBuf::new(),
-            mcp_servers: serde_json::json!([]),
+            mcp_servers: serde_json::json!({"mcpServers":{}}),
             channels_weixin: WeixinChannelConfig {
                 enabled: false,
                 token: String::new(),
@@ -233,7 +218,7 @@ impl AgentConfig {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let mut config = Self::user_defaults();
-                config.enable_application_access();
+                config.sync_enabled_tools();
                 config.load_mcp(&path, &toml::Value::Table(Default::default()))?;
                 return Ok(config);
             }
@@ -269,21 +254,17 @@ impl AgentConfig {
                 .map(toml::Value::as_str),
         )?;
         if mcp.and_then(|table| table.get("servers")).is_some() {
-            migrate_mcp(config_path, parent)?;
+            return Err(
+                "不再支持 config.toml 中的 mcp.servers，请使用独立 mcp.json 的 mcpServers 格式"
+                    .into(),
+            );
         }
-        self.mcp_servers = match std::fs::read(&path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|_| "invalid MCP JSON configuration")?
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!([]),
-            Err(error) => return Err(format!("failed to read MCP config: {error}")),
-        };
-        crate::mcp::servers(&self.mcp_servers)?;
+        self.mcp_servers = crate::mcp::read_config(&path)?;
         self.mcp_config_path = path;
         Ok(())
     }
 
-    fn enable_application_access(&mut self) {
+    fn sync_enabled_tools(&mut self) {
         if self.hardware.enabled && !self.tools.enabled.iter().any(|tool| tool == "hardware") {
             self.tools.enabled.push("hardware".into());
         }
@@ -299,42 +280,6 @@ fn resolve_mcp_path(parent: &Path, setting: Option<Option<&str>>) -> Result<Path
         Some(Some(path)) if !path.trim().is_empty() => Ok(parent.join(expand_user_path(path))),
         _ => Err("invalid mcp.config_path".into()),
     }
-}
-
-fn migrate_mcp(config_path: &Path, parent: &Path) -> Result<(), String> {
-    use crate::config_io::{atomic_write, lock};
-    use std::fs;
-    let _lock = lock(&parent.join("settings.lock")).map_err(|e| e.to_string())?;
-    let text = fs::read_to_string(config_path).map_err(|e| e.to_string())?;
-    let mut document: toml_edit::DocumentMut = text.parse().map_err(|_| "invalid config.toml")?;
-    let Some(table) = document
-        .get_mut("mcp")
-        .and_then(|item| item.as_table_like_mut())
-    else {
-        return Ok(());
-    };
-    if !table.contains_key("servers") {
-        return Ok(());
-    }
-    let path = resolve_mcp_path(parent, table.get("config_path").map(|item| item.as_str()))?;
-    let entries = match fs::read(&path) {
-        Ok(bytes) => {
-            serde_json::from_slice(&bytes).map_err(|_| "invalid MCP JSON configuration")?
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let value: toml::Value = text.parse().map_err(|_| "invalid config.toml")?;
-            let entries =
-                serde_json::to_value(&value["mcp"]["servers"]).map_err(|e| e.to_string())?;
-            crate::mcp::servers(&entries)?;
-            let bytes = serde_json::to_vec_pretty(&entries).map_err(|e| e.to_string())?;
-            atomic_write(&path, &bytes).map_err(|e| e.to_string())?;
-            entries
-        }
-        Err(error) => return Err(error.to_string()),
-    };
-    crate::mcp::servers(&entries)?;
-    table.remove("servers");
-    atomic_write(config_path, document.to_string().as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn expand_user_path(value: &str) -> PathBuf {
@@ -469,23 +414,6 @@ pub(crate) fn apply_toml_value(
         }
         if let Some(value) = get_usize(table, "transcript_max_total_bytes") {
             config.session.transcript_max_total_bytes = value;
-        }
-    }
-    if let Some(table) = value.get("speech") {
-        if let Some(value) = get_string(table, "backend") {
-            if !matches!(value.as_str(), "auto" | "offline" | "online") {
-                return Err("invalid speech.backend".into());
-            }
-            config.speech.backend = value;
-        }
-        if let Some(value) = get_string(table, "base_url") {
-            config.speech.base_url = value;
-        }
-        if let Some(value) = get_string(table, "model") {
-            config.speech.model = value;
-        }
-        if let Some(value) = get_string(table, "api_key") {
-            config.speech.api_key = value;
         }
     }
     if let Some(table) = value.get("tools") {
@@ -683,23 +611,28 @@ pub(crate) fn apply_toml_value(
             config.channels_weixin.auth_timeout_seconds = value;
         }
     }
-    // Legacy access options remain parseable for existing files but do not select a runtime policy.
-    config.enable_application_access();
+    config.sync_enabled_tools();
 
     Ok(())
 }
 
 fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
-    if let Some(table) = value.get("skills").and_then(toml::Value::as_table) {
-        if table.contains_key("dirs") {
-            return Err("unknown config field: skills.dirs (use skills.dir)".to_string());
-        }
-        if table.contains_key("max_loaded") {
-            return Err(
-                "unknown config field: skills.max_loaded (use skills.max_catalog)".to_string(),
-            );
+    let sections = [
+        "model", "vision", "session", "tools", "skills", "console", "memory", "hardware",
+        "gateway", "channels", "mcp",
+    ];
+    if let Some(root) = value.as_table() {
+        for (key, section) in root {
+            if !sections.contains(&key.as_str()) {
+                return Err(format!("unknown config section: {key}"));
+            }
+            if !section.is_table() {
+                return Err(format!("config section must be a table: {key}"));
+            }
         }
     }
+    validate_table(value, "mcp", &["config_path"])?;
+
     validate_table(
         value,
         "model",
@@ -714,7 +647,6 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
             "max_retries",
             "retry_backoff_ms",
         ],
-        &[],
     )?;
     validate_table(
         value,
@@ -726,7 +658,6 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
             "timeout_seconds",
             "max_image_bytes",
         ],
-        &[],
     )?;
     validate_table(
         value,
@@ -740,28 +671,12 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
             "transcript_retention_days",
             "transcript_max_total_bytes",
         ],
-        &[],
-    )?;
-    validate_table(
-        value,
-        "speech",
-        &["backend", "base_url", "model", "api_key"],
-        &[],
     )?;
     validate_table(
         value,
         "tools",
-        &[
-            "enabled",
-            "default_permission",
-            "execution",
-            "max_result_chars",
-            "max_shell_seconds",
-        ],
-        &[],
+        &["enabled", "max_result_chars", "max_shell_seconds"],
     )?;
-    validate_table(value, "shell", &["deny"], &[])?;
-    validate_table(value, "files", &["roots"], &[])?;
     validate_table(
         value,
         "skills",
@@ -771,14 +686,12 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
             "max_catalog_chars",
             "max_instruction_chars",
         ],
-        &[],
     )?;
-    validate_table(value, "console", &["status", "plain_answer"], &[])?;
+    validate_table(value, "console", &["status", "plain_answer"])?;
     validate_table(
         value,
         "memory",
         &["root", "max_search_results", "enabled", "max_recall_chars"],
-        &["max_recall_topics"],
     )?;
     validate_table(
         value,
@@ -790,7 +703,6 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
             "max_transfer_bytes",
             "devices",
         ],
-        &[],
     )?;
     validate_table(
         value,
@@ -802,7 +714,6 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
             "max_pending_inbound",
             "max_concurrent_turns",
         ],
-        &[],
     )?;
     if let Some(channels) = value.get("channels") {
         validate_nested_table(
@@ -821,17 +732,12 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_table(
-    root: &toml::Value,
-    section: &str,
-    allowed: &[&str],
-    ignored: &[&str],
-) -> Result<(), String> {
+fn validate_table(root: &toml::Value, section: &str, allowed: &[&str]) -> Result<(), String> {
     let Some(table) = root.get(section).and_then(toml::Value::as_table) else {
         return Ok(());
     };
     for key in table.keys() {
-        if !allowed.contains(&key.as_str()) && !ignored.contains(&key.as_str()) {
+        if !allowed.contains(&key.as_str()) {
             return Err(format!("unknown config field: {}.{}", section, key));
         }
     }

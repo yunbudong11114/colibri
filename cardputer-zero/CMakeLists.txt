@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.31)
-project(colibri VERSION 1.0.2 LANGUAGES C CXX)
+project(colibri VERSION 1.1.11 LANGUAGES C CXX)
 
 set(COLIBRI_OFFLINE_SPEECH_PAYLOAD "" CACHE PATH "Optional ARM64 offline speech runtime and model")
 
@@ -95,9 +95,6 @@ else()
         set(CPACK_PACKAGING_INSTALL_PREFIX /usr)
         set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE arm64)
         set(CPACK_DEBIAN_PACKAGE_RELEASE m5stack1)
-        # Rename the package without overwriting files still owned by the old package.
-        set(CPACK_DEBIAN_PACKAGE_CONFLICTS "colibri-cardputer")
-        set(CPACK_DEBIAN_PACKAGE_REPLACES "colibri-cardputer")
         set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Colibri")
         set(CPACK_DEBIAN_PACKAGE_DEPENDS "libc6, libgcc-s1, libfreetype6, libstdc++6, libgomp1, fonts-noto-cjk, alsa-utils, pulseaudio-utils")
         set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Colibri chat and REPL for Cardputer Zero")

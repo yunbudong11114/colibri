@@ -36,16 +36,31 @@ inline constexpr const char* HelpTexts[]{
     "Fn+L / Fn+M   最早 / 最新消息\n"
     "Fn+K / Fn+N   输入行首 / 行尾\n"
     "← / →   拼音候选翻页\n"
-    "1–6   选候选，空格 / Enter 选首项\n"
+    "1–6 选候选，空格选首项，Enter 原文\n"
     "设置 F/X 选择，Z 返回，C 打开",
+    "/help   查看命令说明\n"
     "/clear   清理屏幕，保留历史和上下文\n"
+    "/time   查看系统日期和时间\n"
+    "/voice 查看离线语音状态\n"
+    "/voice record 本地录音\n"
+    "/voice install 安装离线语音模型\n"
+    "/voice status 查看语音安装状态\n"
+    "/voice help 查看语音命令说明\n"
+    "/voice uninstall 卸载个人语音模型\n"
+    "/mcp 查看 MCP 列表和状态\n"
+    "/mcp tools 名称 查看工具\n"
+    "/mcp reconnect 名称 重新连接\n"
     "/compact   压缩 Agent 上下文\n"
     "/stop   停止当前任务并报告阶段性结论\n"
-    "以上命令在聊天输入框发送。"
+    "以上命令在聊天输入框发送。\n\n"
+    "仅终端：\n"
+    "/new 新会话（掌机 REPL）\n"
+    "/set KEY VALUE 配置（掌机 REPL）\n"
+    "/quit /exit 退出终端 REPL\n"
+    "/cancel 取消终端录音或语音草稿"
 };
 inline const std::vector<std::string> CategoryNames{"模型", "图片理解", "历史与上下文", "长期记忆"};
 inline const std::vector<std::string> CategoryPrefixes{"model.", "vision.", "session.", "memory."};
-inline constexpr std::size_t MemoryCategory = 4;
 inline constexpr std::size_t TaskMenuIndex = 0;
 inline constexpr std::size_t MemoryMenuIndex = 1;
 inline constexpr std::size_t HelpMenuIndex = 3;

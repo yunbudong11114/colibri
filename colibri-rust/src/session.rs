@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const SYSTEM_PROMPT: &str = "Your name is Colibri, a practical personal agent. Use the actual runtime facts and available tool schemas; do not assume the host device or operating system. Tools have full application access as the current OS user. For a multi-step execution task, use task.start/update to preserve the objective, acceptance checks, progress and next action. On recovery, inspect the task and verify uncertain side effects before repeating commands. Use background shell jobs for long commands, poll their final exit status, and check the requested outcome before marking steps completed. Starting a job is not completing it. Prefer bounded file reads, search and unique-context patches. Do not dump credentials. Report only tests and checks that actually ran; distinguish completed work, pending work and concrete blockers. Keep simple questions direct. A cancelled task must not resume unless the user explicitly requests it. Before any dangerous, destructive, or irreversible operation, ask the user and wait for explicit approval.";
+pub const SYSTEM_PROMPT: &str = "Your name is Colibri, a practical personal agent. Use the actual runtime facts and available tool schemas; do not assume the host device or operating system. Tools have full application access as the current OS user. For work requiring multiple execution steps, result verification, or continuation across turns, call task.start before executing and task.update as progress changes. A long download within such work is a job attached to the work, not a substitute for its plan. For a multi-step execution task, use task.start/update to preserve the objective, acceptance checks, progress and next action. On recovery, inspect the task and verify uncertain side effects before repeating commands. Use background shell jobs for long commands, poll their final exit status, and check the requested outcome before marking steps completed. Starting a job is not completing it. Prefer bounded file reads, search and unique-context patches. Do not dump credentials. Report only tests and checks that actually ran; distinguish completed work, pending work and concrete blockers. Keep simple questions direct. A cancelled task must not resume unless the user explicitly requests it. Before any dangerous, destructive, or irreversible operation, ask the user and wait for explicit approval.";
 pub const MODEL_UNAVAILABLE_TEXT: &str = "模型暂时不可用，请检查网络后重试。";
 pub const TRUNCATED_TOOL_CALL_TEXT: &str = "Tool call was truncated because the model reached its output limit; retry the call with complete arguments.";
 
@@ -29,6 +29,7 @@ struct UsageAnchor {
 
 pub trait SessionToolExtension: Send + Sync {
     fn specs(&self) -> Vec<serde_json::Value>;
+    fn refresh(&mut self) {}
     fn run(&self, call: &ToolCall, context: &ToolContext) -> Option<ToolResult>;
 }
 
@@ -134,12 +135,16 @@ impl AgentSession {
         if self.direct_tools.is_none() {
             use crate::mcp::{servers, Extensions};
             let servers = servers(&self.config.mcp_servers)?;
+            crate::mcp::configure(&servers);
             let extension = Extensions::discover(&servers, |message| {
                 if let Some(callback) = &self.status_callback {
                     callback(&message);
                 }
             });
             self.direct_tools = Some(Box::new(extension));
+        }
+        if let Some(extension) = &mut self.direct_tools {
+            extension.refresh();
         }
         Ok(())
     }
@@ -215,7 +220,15 @@ impl AgentSession {
     }
 
     pub fn has_pending_work(&self) -> bool {
-        if !self.owned_jobs.is_empty() {
+        if self.is_turn_active() {
+            return true;
+        }
+        #[cfg(unix)]
+        if self
+            .owned_jobs
+            .iter()
+            .any(|id| crate::jobs::is_running(&self.runtime_home, id))
+        {
             return true;
         }
         #[cfg(unix)]
@@ -228,10 +241,9 @@ impl AgentSession {
                         .cloned()
                         .unwrap_or_else(|| "local".into()),
                 );
-            return crate::tasks::read(&c)
-                .ok()
-                .flatten()
-                .is_some_and(|t| t.status == "running" || t.status == "blocked");
+            return crate::tasks::read(&c).ok().flatten().is_some_and(|t| {
+                t.status == "running" && t.steps.iter().any(|s| s.status == "running")
+            });
         }
         #[cfg(not(unix))]
         false
@@ -293,26 +305,61 @@ impl AgentSession {
     }
 
     fn submit_inner(&mut self, text: &str, media: Vec<MediaPart>) -> Result<AgentResponse, String> {
+        if text.trim() == "/stop" && media.is_empty() {
+            let _turn_guard = TurnGuard {
+                steering: Arc::clone(&self.steering),
+            };
+            self.restore_history_once();
+            self.messages.push(Message::new("user", text));
+            self.write_transcript("user_message", serde_json::json!({"text":text}));
+            if !self.has_pending_work() {
+                let text = "当前没有正在执行的任务。".to_string();
+                self.messages.push(Message::new("assistant", &text));
+                self.write_transcript(
+                    "assistant_message",
+                    serde_json::json!({"text":text,"tool_call_count":0,"stop_reason":"stop"}),
+                );
+                return Ok(AgentResponse {
+                    text,
+                    error_type: None,
+                });
+            }
+            return Ok(self.finish_stop(crate::steering::StopReason::UserCommand, false));
+        }
         let token = self.steering.begin_turn();
         let _scope = crate::cancellation::Scope::enter(token.clone());
         let _turn_guard = TurnGuard {
             steering: Arc::clone(&self.steering),
         };
-        if text.trim() == "/stop" && media.is_empty() {
-            self.restore_history_once();
-            self.messages.push(Message::new("user", text));
-            self.write_transcript("user_message", serde_json::json!({"text":text}));
-            return Ok(self.finish_stop());
-        }
         let result = self.execute_inner(text, media);
         if token.is_cancelled() {
-            Ok(self.finish_stop())
+            Ok(self.finish_stop(self.steering.stop_reason(), true))
         } else {
             result
         }
     }
 
-    fn finish_stop(&mut self) -> AgentResponse {
+    pub fn stop_execution(&mut self, reason: crate::steering::StopReason) -> Option<AgentResponse> {
+        if !self.has_pending_work() {
+            return None;
+        }
+        self.restore_history_once();
+        Some(self.finish_stop(reason, true))
+    }
+
+    fn finish_stop(
+        &mut self,
+        reason: crate::steering::StopReason,
+        record_user: bool,
+    ) -> AgentResponse {
+        if record_user && reason == crate::steering::StopReason::UserCommand {
+            self.messages.push(Message::new("user", "/stop"));
+            self.write_transcript("user_message", serde_json::json!({"text":"/stop"}));
+        }
+        self.write_transcript(
+            "execution_stopped",
+            serde_json::json!({"reason":reason.as_str()}),
+        );
         let context = ToolContext::new(
             Arc::clone(&self.config),
             self.working_directory
@@ -346,7 +393,7 @@ impl AgentSession {
         for call in missing {
             self.messages
                 .push(Message::tool("cancelled: not executed", call.id.clone()));
-            self.write_transcript("tool_result",serde_json::json!({"id":call.id,"name":call.name,"ok":false,"error_type":"cancelled","text":"未执行：用户停止"}));
+            self.write_transcript("tool_result",serde_json::json!({"id":call.id,"name":call.name,"ok":false,"error_type":"cancelled","text":"未执行：执行已停止"}));
         }
         while let Some(text) = self.steering.drain_one() {
             self.write_transcript(
@@ -364,7 +411,12 @@ impl AgentSession {
         } else {
             activity::label(&stage)
         };
-        let mut text = format!("已停止。阶段性结论：\n停止位置：{stage}\n");
+        let prefix = match reason {
+            crate::steering::StopReason::UserCommand => "已停止",
+            crate::steering::StopReason::AppExit => "因退出 App 已停止",
+            crate::steering::StopReason::ServiceShutdown => "因服务关闭已停止",
+        };
+        let mut text = format!("{prefix}。阶段性结论：\n停止位置：{stage}\n");
         #[cfg(unix)]
         {
             text += &crate::tasks::cancel(&context)
@@ -396,7 +448,7 @@ impl AgentSession {
         self.messages.push(Message::new("assistant", &text));
         self.write_transcript(
             "assistant_message",
-            serde_json::json!({"text":text,"tool_call_count":0,"stop_reason":"cancelled"}),
+            serde_json::json!({"text":text,"tool_call_count":0,"stop_reason":"cancelled","stop_source":reason.as_str()}),
         );
         AgentResponse {
             text,
@@ -409,6 +461,42 @@ impl AgentSession {
         text: &str,
         media: Vec<MediaPart>,
     ) -> Result<AgentResponse, String> {
+        if media.is_empty() {
+            if let Some(command) = crate::slash::parse(text) {
+                if let Some(notice) = crate::slash::chat_notice(&command) {
+                    return Ok(AgentResponse {
+                        text: notice.into(),
+                        error_type: None,
+                    });
+                }
+            }
+        }
+        #[cfg(unix)]
+        if media.is_empty() {
+            if let Some(result) = crate::mcp::command(&self.config.mcp_servers, text) {
+                return result.map(|text| AgentResponse {
+                    text,
+                    error_type: None,
+                });
+            }
+        }
+        #[cfg(unix)]
+        if media.is_empty() {
+            if let Some(action) = crate::voice_assets::command(text) {
+                return Ok(AgentResponse {
+                    text: crate::voice_assets::run(&self.runtime_home, action, |stage| {
+                        self.notify_activity(stage)
+                    })?,
+                    error_type: None,
+                });
+            }
+        }
+        if text.trim() == "/time" && media.is_empty() {
+            return Ok(AgentResponse {
+                text: crate::time_context::system_time()?,
+                error_type: None,
+            });
+        }
         #[cfg(unix)]
         self.prepare_tools()?;
         self.restore_history_once();

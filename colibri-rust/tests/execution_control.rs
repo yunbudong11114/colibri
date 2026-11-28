@@ -59,6 +59,16 @@ fn core_stop_kills_foreground_command_and_saves_a_conclusion_without_later_effec
         tx.send((session, response)).unwrap();
     });
     wait_file(&started);
+    for command in [
+        "/time",
+        "/compact",
+        "/voice",
+        "/voice record",
+        "/mcp",
+        "/unknown",
+    ] {
+        assert!(!control.steer(command));
+    }
     assert!(control.steer("补充消息"));
     assert!(control.stop());
     let (mut session, response) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
@@ -182,6 +192,18 @@ fn app_shutdown_uses_the_same_stop_path_and_does_not_leave_foreground_commands()
     worker.until("shutdown");
     assert!(worker.child.wait().unwrap().success());
     assert!(!late.exists());
+    let events = transcript_events(&home);
+    assert!(!events
+        .iter()
+        .any(|e| e["type"] == "user_message" && e["payload"]["text"] == "/stop"));
+    assert!(events
+        .iter()
+        .any(|e| e["type"] == "execution_stopped" && e["payload"]["reason"] == "app_exit"));
+    assert!(events.iter().any(|e| e["type"] == "assistant_message"
+        && e["payload"]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("因退出 App")));
 }
 
 #[test]
@@ -316,4 +338,217 @@ fn stop_marks_active_task_and_running_step_cancelled_but_keeps_pending_work() {
     assert_eq!(state["steps"][0]["status"], "cancelled");
     assert_eq!(state["steps"][1]["status"], "pending");
     assert_eq!(state["next_action"], "finish first step");
+}
+
+#[test]
+fn local_slash_commands_never_become_model_messages() {
+    let home = Home::new();
+    let mut config = AgentConfig::default();
+    config.memory.enabled = false;
+    config.session.transcript = false;
+    let mut session =
+        AgentSession::new(config, Box::new(FakeModel::new())).with_runtime_home(home.0.clone());
+    session.submit("hello").unwrap();
+    let before = session.messages.len();
+    for command in [
+        "/time",
+        "/unknown",
+        "/voice",
+        "/voice status",
+        "/voice record",
+        "/voice invalid",
+        "/mcp fixture call_tool x {}",
+        "/mcp fixture list_resources",
+        "/quit",
+        "/new",
+        "/set key value",
+        "/clear",
+    ] {
+        let reply = session.submit(command).unwrap();
+        assert!(
+            !reply.text.starts_with("fake:"),
+            "{command}: {}",
+            reply.text
+        );
+        assert_eq!(session.messages.len(), before, "{command}");
+    }
+}
+
+#[test]
+fn app_queues_compact_but_answers_local_commands_while_busy() {
+    let home = Home::new();
+    let mut worker = Worker::new(&home);
+    worker.send(json!({"type":"submit","text":"first message"}));
+    worker.until("reply");
+    let marker = home.0.join("started");
+    worker.send(json!({"type":"submit","text":format!("tool:shell.run {}",json!({"command":format!("printf yes > {}; sleep 1; printf done",marker.display())}))}));
+    wait_file(&marker);
+    worker.send(json!({"type":"submit","text":"/compact"}));
+    worker.send(json!({"type":"submit","text":"/time"}));
+    assert!(worker.until("local_reply")["text"]
+        .as_str()
+        .unwrap()
+        .contains("年"));
+    worker.send(json!({"type":"submit","text":"/help"}));
+    let help = worker.until("local_reply");
+    assert!(help["text"].as_str().unwrap().contains("/mcp tools"));
+    assert!(help["text"].as_str().unwrap().contains('\n'));
+    worker.send(json!({"type":"submit","text":"/not-a-command"}));
+    assert!(worker.until("local_reply")["text"]
+        .as_str()
+        .unwrap()
+        .contains("未知"));
+    worker.send(json!({"type":"submit","text":"/voice"}));
+    assert!(worker.until("local_reply")["text"]
+        .as_str()
+        .unwrap()
+        .contains("语音"));
+    worker.until("reply");
+    let compact = worker.until("reply");
+    assert!(compact["text"].as_str().unwrap().contains("压缩"));
+    worker.send(json!({"type":"shutdown"}));
+    worker.until("shutdown");
+    let _ = worker.child.wait();
+    let mut compacted = false;
+    for entry in fs::read_dir(home.0.join("transcripts")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        for line in fs::read_to_string(path).unwrap().lines() {
+            let value: Value = serde_json::from_str(line).unwrap();
+            if value["type"] == "user_message" {
+                assert!(!value["payload"]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with('/'));
+            }
+            if value["type"] == "context_compact" {
+                compacted = true;
+            }
+        }
+    }
+    assert!(compacted);
+}
+
+fn transcript_events(home: &Home) -> Vec<Value> {
+    fs::read_dir(home.0.join("transcripts"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .flat_map(|e| {
+            fs::read_to_string(e.path())
+                .unwrap()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect::<Vec<Value>>()
+        })
+        .collect()
+}
+
+#[test]
+fn idle_exit_after_completed_job_never_generates_stop_messages() {
+    let home = Home::new();
+    let mut worker = Worker::new(&home);
+    worker.send(json!({"type":"submit","text":"tool:shell.run {\"command\":\"printf done\",\"background\":true}"}));
+    worker.until("reply");
+    let started = Instant::now();
+    loop {
+        let active = fs::read_dir(home.0.join("jobs"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|e| fs::read_to_string(e.path().join("state.json")).ok())
+            .any(|s| serde_json::from_str::<Value>(&s).is_ok_and(|v| v["status"] == "running"));
+        if !active {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    worker.send(json!({"type":"shutdown"}));
+    worker.until("shutdown");
+    assert!(worker.child.wait().unwrap().success());
+    let events = transcript_events(&home);
+    assert!(!events.iter().any(|e| e["type"] == "execution_stopped"));
+    assert!(!events.iter().any(|e| e["payload"]["text"] == "/stop"));
+    // Reopen then exit without submitting anything.
+    let mut worker = Worker::new(&home);
+    worker.send(json!({"type":"shutdown"}));
+    worker.until("shutdown");
+    assert!(worker.child.wait().unwrap().success());
+    assert_eq!(transcript_events(&home), events);
+}
+
+#[test]
+fn explicit_idle_stop_is_a_real_user_message_without_cancelled_conclusion() {
+    let home = Home::new();
+    let mut worker = Worker::new(&home);
+    worker.send(json!({"type":"submit","text":"/stop"}));
+    assert_eq!(worker.until("reply")["text"], "当前没有正在执行的任务。");
+    worker.send(json!({"type":"submit","text":"hello"}));
+    assert_eq!(worker.until("reply")["text"], "fake: hello");
+    worker.send(json!({"type":"shutdown"}));
+    worker.until("shutdown");
+    assert!(worker.child.wait().unwrap().success());
+    let events = transcript_events(&home);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "user_message" && e["payload"]["text"] == "/stop")
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|e| e["type"] == "execution_stopped"));
+}
+
+#[test]
+fn running_background_job_is_stopped_on_app_exit_without_user_message() {
+    let home = Home::new();
+    let mut worker = Worker::new(&home);
+    worker.send(json!({"type":"submit","text":"tool:shell.run {\"command\":\"sleep 30\",\"background\":true}"}));
+    worker.until("reply");
+    worker.send(json!({"type":"shutdown"}));
+    assert!(worker.until("reply")["text"]
+        .as_str()
+        .unwrap()
+        .contains("因退出 App"));
+    worker.until("shutdown");
+    assert!(worker.child.wait().unwrap().success());
+    let events = transcript_events(&home);
+    assert!(!events
+        .iter()
+        .any(|e| e["type"] == "user_message" && e["payload"]["text"] == "/stop"));
+}
+
+#[test]
+fn blocked_or_unstarted_task_plan_does_not_count_as_executing_work() {
+    let home = Home::new();
+    let mut config = AgentConfig::default();
+    config.memory.enabled = false;
+    config.session.transcript = false;
+    let mut session = AgentSession::new(config, Box::new(FakeModel::new()))
+        .with_runtime_home(home.0.clone())
+        .with_working_directory(home.0.clone());
+    session.submit("tool:task.start {\"objective\":\"pending plan\",\"steps\":[\"work\"],\"acceptance\":[\"verified\"]}").unwrap();
+    assert!(!session.has_pending_work());
+    session
+        .submit("tool:task.update {\"blocker\":\"waiting for input\"}")
+        .unwrap();
+    assert!(!session.has_pending_work());
+    let before = fs::read_dir(home.0.join("tasks"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect::<Vec<_>>();
+    assert!(session
+        .stop_execution(colibri_rust::steering::StopReason::AppExit)
+        .is_none());
+    let after = fs::read_dir(home.0.join("tasks"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(before, after);
 }

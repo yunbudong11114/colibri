@@ -2,12 +2,12 @@ use crate::config::{apply_toml_value, AgentConfig};
 use crate::http::http_endpoint as endpoint;
 use crate::model::{build_model_for_path, ModelClient};
 use serde_json::{json, Map, Value};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table};
 
-use crate::config_io::{atomic_write, lock, Scratch};
+use crate::config_io::{atomic_write, lock};
 
 fn defaults() -> Map<String, Value> {
     let mut values = menu_fields(&AgentConfig::default());
@@ -21,14 +21,6 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn stored(&self) -> Result<Map<String, Value>, String> {
-        match fs::read(self.home.join("settings.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "设备设置文件格式无效".into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
     fn path(&self) -> PathBuf {
         self.home.join("config.toml")
     }
@@ -44,46 +36,8 @@ impl Settings {
     pub fn initialize(&self) -> Result<(), String> {
         fs::create_dir_all(&self.home).map_err(|e| e.to_string())?;
         let _lock = lock(&self.home.join("settings.lock")).map_err(|e| e.to_string())?;
-        let legacy = self.home.join("settings.json");
-        let archive = self.home.join("settings.json.legacy");
         let mut document = self.document()?;
         let mut changed = false;
-        if !archive.exists() && legacy.is_file() {
-            let stored = self.stored()?;
-            let defaults = defaults();
-            if stored
-                .keys()
-                .any(|key| key.starts_with("model.") && defaults.contains_key(key))
-            {
-                for name in [
-                    "model.provider",
-                    "model.base_url",
-                    "model.model",
-                    "model.api_key",
-                ] {
-                    set_field(
-                        &mut document,
-                        name,
-                        stored.get(name).unwrap_or(&defaults[name]),
-                    )?;
-                }
-            }
-            for (key, value) in &stored {
-                if key == "mcp.servers" {
-                    crate::mcp::servers(value)?;
-                    set_field(&mut document, key, value)?;
-                } else if let Some(expected) = defaults.get(key) {
-                    validate_type(expected, value)?;
-                    set_field(&mut document, key, value)?;
-                }
-            }
-            let backup = self.home.join("config.toml.pre-cardputer-unification");
-            if self.path().is_file() && !backup.exists() {
-                let old = fs::read(self.path()).map_err(|error| error.to_string())?;
-                atomic_write(&backup, &old).map_err(|error| error.to_string())?;
-            }
-            changed = true;
-        }
         if !document.contains_key("model") {
             for key in ["model.provider", "model.base_url", "model.model"] {
                 set_field(&mut document, key, &defaults()[key])?;
@@ -101,9 +55,7 @@ impl Settings {
         if changed {
             self.write_document(&document)?;
         }
-        if !archive.exists() && legacy.is_file() {
-            fs::rename(legacy, archive).map_err(|error| error.to_string())?;
-        }
+
         Ok(())
     }
 
@@ -315,52 +267,4 @@ fn validate_type(default: &Value, value: &Value) -> Result<(), String> {
         return Err("设置值类型或范围错误".into());
     }
     Ok(())
-}
-
-pub fn migrate(legacy: &Path, home: &Path) -> io::Result<()> {
-    let marker = home.join(".cardputer-layout-v1");
-    if !legacy.is_dir()
-        || marker.exists()
-        || fs::canonicalize(home).ok() == fs::canonicalize(legacy).ok()
-    {
-        return Ok(());
-    }
-    let mut files = vec![PathBuf::from("settings.json")];
-    if let Ok(entries) = fs::read_dir(legacy.join("transcripts")) {
-        files.extend(
-            entries
-                .flatten()
-                .map(|entry| entry.file_name())
-                .filter(|name| {
-                    Path::new(name)
-                        .extension()
-                        .is_some_and(|ext| ext == "jsonl")
-                })
-                .map(|name| Path::new("transcripts").join(name)),
-        );
-    }
-    for relative in files {
-        let source = legacy.join(&relative);
-        if !fs::symlink_metadata(&source).is_ok_and(|metadata| metadata.is_file()) {
-            continue;
-        }
-        let target = home.join(relative);
-        if target.exists() {
-            continue;
-        }
-        let parent = target.parent().unwrap_or(home);
-        fs::create_dir_all(parent)?;
-        let stage = Scratch::new(parent)?;
-        let temp = stage.0.join("data");
-        let mut output = File::create(&temp)?;
-        io::copy(&mut File::open(source)?, &mut output)?;
-        output.sync_all()?;
-        match fs::hard_link(temp, target) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error),
-        }
-    }
-    fs::create_dir_all(home)?;
-    File::create(marker).map(|_| ())
 }

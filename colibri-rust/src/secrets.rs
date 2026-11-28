@@ -10,7 +10,8 @@ fn collect(value: &Value, secrets: &mut Vec<String>, sensitive: bool) {
                 let field = key.rsplit('.').next().unwrap_or(key).to_ascii_lowercase();
                 let hidden = matches!(
                     field.as_str(),
-                    "authorization"
+                    "headers"
+                        | "authorization"
                         | "token"
                         | "api_key"
                         | "password"
@@ -29,7 +30,14 @@ fn collect(value: &Value, secrets: &mut Vec<String>, sensitive: bool) {
             }
         }
         Value::String(value) if sensitive && !value.trim().is_empty() => {
-            secrets.push(value.clone())
+            secrets.push(value.clone());
+            if let Some((scheme, secret)) = value.split_once(' ') {
+                if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic") {
+                    if !secret.is_empty() {
+                        secrets.push(secret.to_owned());
+                    }
+                }
+            }
         }
         _ => {}
     }
@@ -58,7 +66,6 @@ pub(crate) fn values(config: &AgentConfig) -> Vec<String> {
     let mut secrets: Vec<String> = [
         &config.model.api_key,
         &config.vision.api_key,
-        &config.speech.api_key,
         &config.channels_weixin.token,
     ]
     .into_iter()

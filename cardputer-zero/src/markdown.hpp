@@ -15,6 +15,7 @@ struct Run {
 struct Block {
     BlockKind kind;
     std::vector<Run> runs;
+    unsigned heading_level = 0;
 };
 
 std::vector<Block> parse(std::string_view source);

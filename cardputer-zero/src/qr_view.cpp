@@ -1,3 +1,4 @@
+#include "theme.hpp"
 #include "qr_view.hpp"
 #include "qr_display_lease.hpp"
 #include "input.hpp"
@@ -66,8 +67,8 @@ int run_qr_view() {
                 throw std::runtime_error("QR framebuffer unavailable");
 #endif
             auto* root = lv_screen_active();
-            lv_obj_set_style_bg_color(root, lv_color_hex(0x101c22), 0);
-            lv_obj_set_style_text_color(root, lv_color_hex(0xdbe8e3), 0);
+            lv_obj_set_style_bg_color(root, lv_color_hex(colibri_ui::theme::Background), 0);
+            lv_obj_set_style_text_color(root, lv_color_hex(colibri_ui::theme::Text), 0);
             const auto* font = lv_freetype_font_create(
                 "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                 LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 12, LV_FREETYPE_FONT_STYLE_NORMAL);

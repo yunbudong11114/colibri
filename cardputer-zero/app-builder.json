@@ -1,12 +1,12 @@
 {
   "app_name": "Colibri",
   "package_name": "colibri",
-  "version": "1.0.2",
+  "version": "1.1.11",
   "bin_name": "colibri",
   "description": "Keyboard-first Colibri chat for Cardputer Zero",
   "store": {
     "summary": "Keyboard-first AI chat with pinyin, voice, MCP, and a terminal REPL.",
-    "description": "Colibri brings AI chat, pinyin input, offline voice transcription, MCP and skills to Cardputer Zero. The bundled offline speech recognition model accounts for most of the package storage. To connect Weixin, configure a chat model in Settings → Configuration → Model. Open the handheld CLI, run colibri auth weixin, then scan the code in Weixin and confirm. Run colibri gateway start and check colibri gateway status. If it is already running, use colibri gateway restart after signing in. Send a message to the connected Weixin bot to start chatting.",
+    "description": "Colibri brings AI chat, pinyin input, offline voice transcription, MCP and skills to Cardputer Zero. Offline speech models are optional. Send /voice install in chat or run colibri voice install in the handheld CLI to download approximately 50.6 MiB once. Use /voice status to check and /voice uninstall to remove personal downloads. To connect Weixin, configure a chat model in Settings → Configuration → Model. Open the handheld CLI, run colibri auth weixin, then scan the code in Weixin and confirm. Run colibri gateway start and check colibri gateway status. If it is already running, use colibri gateway restart after signing in. Send a message to the connected Weixin bot to start chatting.",
     "categories": [
       "AI",
       "Development"
@@ -25,7 +25,7 @@
       "zh-CN": {
         "title": "Colibri",
         "summary": "支持拼音、语音、MCP 和终端 REPL 的口袋 AI 助手。",
-        "description": "Colibri 是适用于 Cardputer Zero 的 AI 助手，支持拼音输入、离线语音转写、MCP 和技能。安装包的存储占用主要来自内置离线语音识别模型。使用微信通道：先在 Colibri 的「设置 → 配置 → 模型」完成模型配置；打开掌机自带的 CLI，运行 colibri auth weixin，用微信扫码并确认；运行 colibri gateway start，再用 colibri gateway status 查看状态。如果网关已在运行，扫码后执行 colibri gateway restart。随后在微信中给已连接的机器人发消息即可。"
+        "description": "Colibri 是适用于 Cardputer Zero 的 AI 助手，支持拼音输入、离线语音转写、MCP 和技能。离线语音模型按需安装：在聊天框发送 /voice install，或在掌机 CLI 执行 colibri voice install，首次需联网下载约 50.6 MiB；安装后可完全离线转写。/voice status 查看状态，/voice uninstall 删除个人下载的模型，安装中 /stop 可取消。使用微信通道：先在 Colibri 的「设置 → 配置 → 模型」完成模型配置；打开掌机自带的 CLI，运行 colibri auth weixin，用微信扫码并确认；运行 colibri gateway start，再用 colibri gateway status 查看状态。如果网关已在运行，扫码后执行 colibri gateway restart。随后在微信中给已连接的机器人发消息即可。"
       }
     },
     "permissions": {

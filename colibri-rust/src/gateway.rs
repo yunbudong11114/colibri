@@ -272,6 +272,9 @@ impl GatewaySessionCache {
 
     /// Route text to an active turn without creating a session.
     pub fn try_steer(&self, key: &str, text: &str) -> bool {
+        if crate::slash::parse(text).is_some() && text.trim() != "/stop" {
+            return false;
+        }
         self.steer_handle_for(key)
             .map(|handle| handle.steer(text))
             .unwrap_or(false)

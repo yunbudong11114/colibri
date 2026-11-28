@@ -107,6 +107,18 @@ fn utc_time_parts(timestamp: libc::time_t) -> Option<(String, String)> {
 
 #[cfg(unix)]
 fn format_time_parts(timestamp: libc::time_t, utc: bool) -> Option<(String, String)> {
+    format_time_with(timestamp, utc, TIME_FORMAT)
+}
+
+pub fn system_time() -> Result<String, String> {
+    let timestamp = unsafe { libc::time(std::ptr::null_mut()) };
+    format_time_with(timestamp, false, "%Y年%m月%d日 %H:%M:%S|%z\0".as_bytes())
+        .map(|(date, zone)| format!("{date} {zone}"))
+        .ok_or_else(|| "无法读取系统时间".to_string())
+}
+
+#[cfg(unix)]
+fn format_time_with(timestamp: libc::time_t, utc: bool, format: &[u8]) -> Option<(String, String)> {
     let mut time = MaybeUninit::<libc::tm>::uninit();
     let converted = unsafe {
         if utc {
@@ -124,7 +136,7 @@ fn format_time_parts(timestamp: libc::time_t, utc: bool) -> Option<(String, Stri
         libc::strftime(
             buffer.as_mut_ptr().cast(),
             buffer.len(),
-            TIME_FORMAT.as_ptr().cast(),
+            format.as_ptr().cast(),
             &time,
         )
     };

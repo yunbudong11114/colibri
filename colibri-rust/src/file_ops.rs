@@ -447,6 +447,9 @@ pub(crate) fn patch(a: &BTreeMap<String, String>, c: &ToolContext) -> ToolResult
             );
         }
         let after = before.replacen(old, new, 1);
+        if crate::config_tools::is_mcp_path(&p, c) {
+            crate::config_tools::validate_content(&after)?;
+        }
         if after.len() > 2 * 1024 * 1024 {
             return Err("Replacement exceeds patch memory bound".into());
         }

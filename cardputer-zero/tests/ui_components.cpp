@@ -47,7 +47,7 @@ int main() {
     assert(MainMenu[SettingsMenuIndex].action == MenuAction::Settings);
     assert(MainMenu[CatalogMenuIndex].action == MenuAction::Catalog);
     assert(CategoryPrefixes.size() == CategoryNames.size());
-    assert(CategoryPrefixes[MemoryCategory] == "memory.");
+    assert(CategoryPrefixes.back() == "memory.");
     for (const auto& prefix : CategoryPrefixes) assert(prefix != "display.");
     for (const auto& prefix : CategoryPrefixes) assert(prefix != "speech.");
     for (const auto& item : SettingLabels.items()) assert(item.key().find("speech.") != 0);

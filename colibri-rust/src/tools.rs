@@ -107,6 +107,21 @@ fn tool_specs_for_enabled(enabled: &[String]) -> Vec<serde_json::Value> {
 fn build_tool_specs(enabled: &[String]) -> Vec<serde_json::Value> {
     let has = |name: &str| enabled.iter().any(|item| item == name);
     let mut specs = Vec::new();
+    #[cfg(unix)]
+    if has("files") {
+        for (name,description,extra) in [
+            ("config.describe", "Before configuring MCP, read its actual local path, supported format, fields and safe edit/validation workflow. Does not reveal credentials.", None),
+            ("config.validate", "Validate a candidate MCP document before saving, or the saved file when document is omitted. Does not write or connect.", Some(("document",serde_json::json!({"type":"object"})))),
+            ("config.check", "After saving MCP configuration, read the saved file, reconnect the named server and verify tools/list. Does not execute MCP tools or require a restart.", Some(("server",serde_json::json!({"type":"string"})))),
+        ] {
+            let mut parameters = serde_json::json!({"type":"object","properties":{"section":{"type":"string","enum":["mcp"]}},"required":["section"],"additionalProperties":false});
+            if let Some((key,value)) = extra {
+                parameters["properties"][key] = value;
+                if key == "server" { parameters["required"].as_array_mut().unwrap().push(key.into()); }
+            }
+            specs.push(openai_tool(name,description,parameters));
+        }
+    }
     if has("files") {
         specs.extend(files_tool_specs());
     }
@@ -116,8 +131,8 @@ fn build_tool_specs(enabled: &[String]) -> Vec<serde_json::Value> {
     if has("shell") {
         specs.push(openai_tool(
             "shell.run",
-            "Run a non-interactive shell command as the current user. For builds/downloads/long commands set background=true, then shell.poll until terminal status. Starting a job is not completion. Set timeout_seconds to cover expected work; cwd optionally overrides the current directory. Combine already-known related checks in one command; do not repeat successful reads. Large foreground output is a bounded preview with redacted archive paths; use files.read ranges/offset_chars or files.search instead of rerunning the command.",
-            serde_json::json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean"},"cwd":{"type":"string"},"timeout_seconds":{"type":"number","minimum":0.001,"maximum":86400}},"required":["command"]}),
+            "Run a non-interactive shell command as the current user. For builds/downloads/long commands set background=true and provide a short user-facing description of the purpose, then shell.poll until terminal status. Starting a job is not completion. Set timeout_seconds to cover expected work; cwd optionally overrides the current directory. Combine already-known related checks in one command; do not repeat successful reads. Large foreground output is a bounded preview with redacted archive paths; use files.read ranges/offset_chars or files.search instead of rerunning the command.",
+            serde_json::json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean"},"description":{"type":"string","description":"Short user-facing purpose of this command, without credentials or raw command text."},"cwd":{"type":"string"},"timeout_seconds":{"type":"number","minimum":0.001,"maximum":86400}},"required":["command"]}),
         ));
     }
     if has("hardware") {
@@ -322,6 +337,10 @@ pub fn run_tool_map(
         }
     }
     let result = match name {
+        #[cfg(unix)]
+        "config.describe" | "config.validate" | "config.check" => {
+            crate::config_tools::run(name, args, context)
+        }
         "files.list" => crate::file_ops::list(args, context),
         "files.read" => crate::file_ops::read(args, context),
         "files.search" => crate::file_ops::search(args, context),
@@ -393,7 +412,18 @@ fn files_write(args: &BTreeMap<String, String>, context: &ToolContext) -> ToolRe
         }
     }
     let content = args.get("content").cloned().unwrap_or_default();
-    match fs::write(&path, &content) {
+    #[cfg(unix)]
+    let written = if crate::config_tools::is_mcp_path(&path, context) {
+        if let Err(error) = crate::config_tools::validate_content(&content) {
+            return ToolResult::error("config_error", error);
+        }
+        crate::config_io::atomic_write(&path, content.as_bytes())
+    } else {
+        fs::write(&path, &content)
+    };
+    #[cfg(not(unix))]
+    let written = fs::write(&path, &content);
+    match written {
         Ok(()) => ToolResult::ok(format!(
             "Wrote {} bytes to {}",
             content.as_bytes().len(),
@@ -604,7 +634,7 @@ fn media_type_for_content(content_type: &str) -> String {
     }
 }
 
-fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+pub(crate) fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     if let Ok(canonical) = path.canonicalize() {
         return canonical;
     }

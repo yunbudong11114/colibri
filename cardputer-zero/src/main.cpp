@@ -1,3 +1,5 @@
+#include "theme.hpp"
+#include "startup_icon.hpp"
 #include "input.hpp"
 #include "qr_view.hpp"
 #include "markdown.hpp"
@@ -24,11 +26,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <ctime>
 #include <optional>
 #include <thread>
 #include <string_view>
+#include <sstream>
 #include <unistd.h>
 
 #if !COLIBRI_DESKTOP && defined(__linux__)
@@ -174,61 +176,29 @@ public:
         lv_obj_set_style_text_font(root, normal, 0);
         bold_ = load_font(LV_FREETYPE_FONT_STYLE_BOLD, 13);
         italic_ = load_font(LV_FREETYPE_FONT_STYLE_ITALIC, 13);
-        heading_ = bold_;
+        heading_fonts_ = {
+            load_font(LV_FREETYPE_FONT_STYLE_BOLD, 15),
+            load_font(LV_FREETYPE_FONT_STYLE_BOLD, 14),
+            bold_,
+        };
         chat_font_ = load_font(LV_FREETYPE_FONT_STYLE_NORMAL, 13);
         sender_font_ = load_font(LV_FREETYPE_FONT_STYLE_BOLD, 12);
         code_ = code_font(normal);
 
         const auto* chrome_font = load_font(LV_FREETYPE_FONT_STYLE_NORMAL, 12);
-        // Alpha mask sampled from the launcher hummingbird.
-        static const uint8_t pixels[] = {
-            0, 18, 7, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 15, 18, 0,
-            9, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 9,
-            29, 0, 0, 0, 0, 0, 0, 0, 7, 36, 6, 0, 0, 0, 0, 0, 0, 15,
-            0, 0, 0, 0, 0, 0, 0, 0, 51, 255, 142, 9, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 22, 175, 255, 73, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 182, 240, 85, 182, 158, 73, 0, 0,
-            0, 0, 0, 0, 0, 7, 43, 170, 145, 119, 255, 255, 220, 238, 107, 85, 0, 0,
-            0, 0, 0, 37, 95, 194, 255, 255, 255, 255, 255, 255, 231, 44, 0, 0, 0, 0,
-            0, 0, 0, 43, 85, 85, 162, 227, 255, 255, 241, 111, 36, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 6, 124, 206, 219, 117, 49, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0, 0, 0, 122, 182, 73, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            9, 0, 0, 0, 0, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 22,
-            9, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9,
-            0, 12, 15, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 6, 0,
-        };
-        static lv_image_dsc_t bird{};
-        bird.header.magic = LV_IMAGE_HEADER_MAGIC;
-        bird.header.cf = LV_COLOR_FORMAT_A8;
-        bird.header.w = bird.header.stride = 18;
-        bird.header.h = 15;
-        bird.data_size = sizeof(pixels);
-        bird.data = pixels;
-        bird_ = lv_image_create(root);
-        lv_image_set_src(bird_, &bird);
-        lv_image_set_pivot(bird_, 0, 0);
-        lv_image_set_scale(bird_, 341);
-        lv_obj_set_pos(bird_, 10, 3);
         const auto* title_font = load_font(LV_FREETYPE_FONT_STYLE_BOLD, 16);
-        title_ = label(root, 39, std::max(0, (26 - static_cast<int>(title_font->line_height)) / 2),
+        title_ = label(root, 12, std::max(0, (26 - static_cast<int>(title_font->line_height)) / 2),
                        159, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_font(title_, title_font, 0);
-        for (size_t i = 0; i < signal_bars_.size(); ++i) {
-            auto* bar = signal_bars_[i] = lv_obj_create(root);
-            lv_obj_remove_style_all(bar);
-            const int height = 3 + 3 * i;
-            lv_obj_set_size(bar, 3, height);
-            lv_obj_set_pos(bar, 205 + 5 * i, 18 - height);
-            lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-            lv_obj_set_style_radius(bar, 1, 0);
-        }
-        clock_label_ = label(root, 226, 4, 42);
-        battery_label_ = label(root, 272, 4, 41);
-        for (auto* badge : {clock_label_, battery_label_}) {
+        battery_label_ = label(root, 272, 3, 41);
+        lv_obj_set_height(battery_label_, 20);
+        const auto* battery_font = lv_obj_get_style_text_font(battery_label_, LV_PART_MAIN);
+        lv_obj_set_style_pad_top(battery_label_,
+            std::max(0, (20 - static_cast<int>(battery_font->line_height)) / 2), 0);
+        for (auto* badge : {battery_label_}) {
             lv_obj_set_style_text_align(badge, LV_TEXT_ALIGN_CENTER, 0);
             lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-            lv_obj_set_style_text_color(badge, lv_color_hex(0xffffff), 0);
+            lv_obj_set_style_text_color(badge, lv_color_hex(colibri_ui::theme::Text), 0);
             lv_obj_set_style_radius(badge, 2, 0);
         }
         update_device_status();
@@ -241,29 +211,31 @@ public:
         lv_obj_remove_flag(panel_, LV_OBJ_FLAG_SCROLL_ELASTIC);
         lv_obj_set_scrollbar_mode(panel_, LV_SCROLLBAR_MODE_AUTO);
         body_ = label(panel_, 8, 4, ChatWidth, LV_LABEL_LONG_WRAP);
+        task_content_ = column(panel_, 8, 4, 6);
+        lv_obj_add_flag(task_content_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_line_space(body_, 2, 0);
         chat_thread_ = column(panel_, 8, 4, 8);
         chat_hint_ = label(chat_thread_, 0, 0, ChatWidth, LV_LABEL_LONG_WRAP);
         lv_obj_add_flag(chat_hint_, LV_OBJ_FLAG_HIDDEN);
         activity_message_ = column(chat_thread_, 0, 0, 0);
         auto* activity_sender = label(activity_message_, 0, 0, LV_SIZE_CONTENT);
-        lv_label_set_text(activity_sender, "Colibri");
+        lv_label_set_text(activity_sender, "Coli");
         lv_obj_set_style_text_font(activity_sender, sender_font_, 0);
-        lv_obj_set_style_text_color(activity_sender, lv_color_hex(0xa3efbe), 0);
+        lv_obj_set_style_text_color(activity_sender, lv_color_hex(colibri_ui::theme::Accent), 0);
         auto* activity_line = lv_obj_create(activity_message_);
         lv_obj_remove_style_all(activity_line);
         lv_obj_remove_flag(activity_line, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_size(activity_line, ChatWidth, chat_font_->line_height + 2);
         activity_label_ = label(activity_line, 0, 0, ChatWidth - 25);
         lv_obj_set_style_text_font(activity_label_, chat_font_, 0);
-        lv_obj_set_style_text_color(activity_label_, lv_color_hex(0x9cb6ad), 0);
+        lv_obj_set_style_text_color(activity_label_, lv_color_hex(colibri_ui::theme::Muted), 0);
         for (auto& dot : activity_dots_) {
             dot = lv_obj_create(activity_line);
             lv_obj_remove_style_all(dot);
             lv_obj_add_flag(dot, LV_OBJ_FLAG_IGNORE_LAYOUT);
             lv_obj_set_size(dot, 3, 3);
             lv_obj_set_style_radius(dot, 2, 0);
-            lv_obj_set_style_bg_color(dot, lv_color_hex(0x91cdb4), 0);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(colibri_ui::theme::Accent), 0);
             lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
         }
         lv_obj_add_flag(activity_message_, LV_OBJ_FLAG_HIDDEN);
@@ -297,60 +269,94 @@ public:
         lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_RIGHT, 0);
         voice_time_ = label(root, 220, composer_y + composer_padding, 85);
         lv_obj_set_style_text_align(voice_time_, LV_TEXT_ALIGN_RIGHT, 0);
-        candidates_ = label(root, 15, 152, 290);
+        candidates_ = label(root, 15, 124, 290);
         lv_obj_set_style_text_font(candidates_, chrome_font, 0);
-        footer_ = lv_obj_create(root);
-        lv_obj_remove_style_all(footer_);
-        lv_obj_remove_flag(footer_, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_pos(footer_, 7, 150);
-        lv_obj_set_size(footer_, 306, 20);
-        lv_obj_set_style_text_font(footer_, load_font(LV_FREETYPE_FONT_STYLE_NORMAL, 11), 0);
-        lv_obj_set_flex_flow(footer_, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(footer_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(footer_, 4, 0);
-        for (size_t i = 0; i < footer_parts_.size(); ++i) {
-            auto* part = footer_parts_[i] = label(footer_, 0, 0, LV_SIZE_CONTENT);
-            if (i % 2 == 0) {
-                lv_obj_set_style_radius(part, 3, 0);
-                lv_obj_set_style_pad_hor(part, 4, 0);
-                lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
-            } else lv_obj_set_style_pad_right(part, 4, 0);
+        splash_ = lv_obj_create(root);
+        lv_obj_remove_style_all(splash_);
+        lv_obj_remove_flag(splash_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(splash_, Width, Height);
+        lv_obj_set_style_bg_color(splash_, lv_color_hex(colibri_ui::theme::Background), 0);
+        lv_obj_set_style_bg_opa(splash_, LV_OPA_COVER, 0);
+        static lv_image_dsc_t startup_icon{};
+        startup_icon.header.magic = LV_IMAGE_HEADER_MAGIC;
+        startup_icon.header.cf = LV_COLOR_FORMAT_ARGB8888;
+        startup_icon.header.w = startup_icon.header.h = 44;
+        startup_icon.header.stride = 176;
+        startup_icon.data_size = sizeof(StartupIconPixels);
+        startup_icon.data = StartupIconPixels;
+        auto* icon = lv_image_create(splash_);
+        lv_image_set_src(icon, &startup_icon);
+        lv_obj_set_pos(icon, 138, 15);
+        auto* motto = label(splash_, 0, 68, Width);
+        lv_label_set_text(motto, "天空属于飞翔的人");
+        lv_obj_set_style_text_font(motto, load_font(LV_FREETYPE_FONT_STYLE_NORMAL, 16), 0);
+        lv_obj_set_style_text_color(motto, lv_color_hex(colibri_ui::theme::Text), 0);
+        lv_obj_set_style_text_align(motto, LV_TEXT_ALIGN_CENTER, 0);
+        for (size_t i = 0; i < splash_dots_.size(); ++i) {
+            auto* dot = splash_dots_[i] = lv_obj_create(splash_);
+            lv_obj_remove_style_all(dot);
+            lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_set_pos(dot, 149 + 9 * i, 102);
+            lv_obj_set_size(dot, 4, 4);
+            lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+            lv_obj_set_style_bg_color(dot, lv_color_hex(colibri_ui::theme::Accent), 0);
         }
+        auto* shortcuts = shortcut_row(splash_, 0, 132, Width, 14);
+        lv_obj_set_style_text_font(shortcuts, load_font(LV_FREETYPE_FONT_STYLE_NORMAL, 11), 0);
+        for (const auto& [key, caption] : std::array<std::pair<const char*, const char*>, 3>{{
+                 {"Esc", "设置"}, {"Tab", "中 / 英"}, {"Fn+空格", "语音输入"}}}) {
+            add_shortcut(shortcuts, key, caption, 5, 2);
+        }
+        confirmation_ = lv_obj_create(root);
+        lv_obj_remove_style_all(confirmation_);
+        lv_obj_set_size(confirmation_, Width, Height);
+        lv_obj_set_style_bg_color(confirmation_, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(confirmation_, LV_OPA_50, 0);
+        auto* dialog = lv_obj_create(confirmation_);
+        lv_obj_remove_style_all(dialog);
+        lv_obj_set_pos(dialog, 35, 40);
+        lv_obj_set_size(dialog, 250, 90);
+        lv_obj_set_style_radius(dialog, 7, 0);
+        lv_obj_set_style_bg_color(dialog, lv_color_hex(colibri_ui::theme::Surface), 0);
+        lv_obj_set_style_bg_opa(dialog, LV_OPA_COVER, 0);
+        auto* question = label(dialog, 0, 14, 250);
+        lv_label_set_text(question, "保存修改？");
+        lv_obj_set_style_text_align(question, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_color(question, lv_color_hex(colibri_ui::theme::Text), 0);
+        auto* actions = shortcut_row(dialog, 0, 59, 250, 32);
+        for (const auto& [key, caption] : std::array<std::pair<const char*, const char*>, 2>{{
+                 {"Enter", "保存"}, {"Esc", "回退"}}}) {
+            add_shortcut(actions, key, caption, 4, 0);
+        }
+        lv_obj_add_flag(confirmation_, LV_OBJ_FLAG_HIDDEN);
         send({{"type", "model_status"}}, "检查配置");
-        starting_ = busy_;
         refresh();
     }
 
     void update_device_status() {
         const auto now = std::time(nullptr);
-        if (now == status_second_) return;
-        const bool read_device = status_second_ == 0 || now / 5 != status_second_ / 5;
-        status_second_ = now;
-        char clock_text[8] = "--:--";
-        std::tm local{};
-        if (localtime_r(&now, &local)) std::strftime(clock_text, sizeof(clock_text), "%H:%M", &local);
-        lv_label_set_text(clock_label_, clock_text);
-        if (!read_device) return;
+        const auto bucket = now / 5;
+        if (bucket == battery_refresh_bucket_) return;
+        battery_refresh_bucket_ = bucket;
         int charge;
         if (std::ifstream("/sys/class/power_supply/bq27220-0/capacity") >> charge)
             lv_label_set_text_fmt(battery_label_, "%d%%", charge);
         else lv_label_set_text(battery_label_, "--%");
-        std::ifstream wireless("/proc/net/wireless");
-        int level = 0;
-        std::string line;
-        while (std::getline(wireless, line)) {
-            int quality;
-            if (std::sscanf(line.c_str(), " wlan0: %*x %d", &quality) == 1)
-                level = std::clamp((quality + 17) / 18, 0, 4);
-        }
-        signal_level_ = level;
-        color_signal();
-
 
     }
 
     bool running = true;
-    bool restoring_history() const { return starting_; }
+    void update_startup(uint32_t elapsed) {
+        if (!splash_visible_) return;
+        if (elapsed >= 2000) {
+            splash_visible_ = false;
+            lv_obj_add_flag(splash_, LV_OBJ_FLAG_HIDDEN);
+            return;
+        }
+        constexpr lv_opa_t opacity[] = {LV_OPA_COVER, LV_OPA_50, LV_OPA_20};
+        for (size_t i = 0; i < splash_dots_.size(); ++i)
+            lv_obj_set_style_bg_opa(splash_dots_[i], opacity[(elapsed / 210 + 3 - i) % 3], 0);
+    }
     void request_exit() {
         if (closing_) return;
         closing_ = true;
@@ -368,7 +374,7 @@ public:
 
 
     ComposerActivity activity() const {
-        return composer_activity(screen_ == Screen::Chat, transcribing_, recording_, transcribing_ ? "正在转写" : "");
+        return composer_activity(text_input_screen(), transcribing_, recording_, transcribing_ ? "正在转写" : "");
     }
 
     void update_composer_animation() {
@@ -385,7 +391,7 @@ public:
         if (has_activity_dots(state)) {
             lv_point_t measured{};
             const auto* font = lv_obj_get_style_text_font(composer_, LV_PART_MAIN);
-            const auto caption = status_text_ + "一";
+            const auto caption = std::string(transcribing_ ? "正在转写" : status_text_) + "一";
             lv_text_get_size(&measured, caption.c_str(), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             const int start = lv_obj_get_x(composer_) +
                 lv_obj_get_style_pad_left(composer_, LV_PART_MAIN) + measured.x;
@@ -399,7 +405,7 @@ public:
             voice_phase_ = 99;
             return;
         }
-        if (!recording_ || screen_ != Screen::Chat) return;
+        if (!recording_ || !text_input_screen()) return;
         const unsigned phase = (lv_tick_elaps(recording_start_) / 110) % 8;
         if (phase != voice_phase_) {
             constexpr int heights[] = {4, 6, 10, 14, 12, 8, 6, 4};
@@ -408,7 +414,7 @@ public:
                 lv_obj_set_x(voice_bars_[i], 84 + 5 * i);
                 lv_obj_set_size(voice_bars_[i], 3, h);
                 lv_obj_set_style_bg_opa(voice_bars_[i], LV_OPA_COVER, 0);
-                lv_obj_set_y(voice_bars_[i], 137 - h / 2);
+                lv_obj_set_y(voice_bars_[i], lv_obj_get_y(composer_) + 12 - h / 2);
             }
             voice_phase_ = phase;
         }
@@ -473,7 +479,7 @@ public:
             chat_.clear(); chat_bytes_ = 0;
             history_installing_ = true;
             for (const auto& m : incoming) {
-                append(m.value("role", "") == "user" ? "我" : "Colibri", m.value("text", ""));
+                append(m.value("role", "") == "user" ? "我" : "Coli", m.value("text", ""));
                 chat_.back().history_id = m.value("id", "");
             }
             if (history_direction_ == "last" && agent_busy_ && !active_question_.empty() &&
@@ -508,6 +514,25 @@ public:
             refresh();
             return;
         }
+        if (type == "voice_asset_progress") {
+            voice_installing_ = true;
+            set_agent_activity(text);
+            refresh();
+            return;
+        }
+        if (type == "voice_asset_result") {
+            voice_installing_ = false;
+            agent_busy_ = false;
+            lv_obj_add_flag(activity_message_, LV_OBJ_FLAG_HIDDEN);
+            append(event.value("ok", false) ? "Coli" : "系统", text);
+            refresh(true);
+            return;
+        }
+        if (type == "local_reply") {
+            append("Coli", text);
+            refresh(true);
+            return;
+        }
         if (type == "status") {
             append("系统", text);
             refresh(true);
@@ -519,14 +544,13 @@ public:
             recording_start_ = lv_tick_get();
             recording_seconds_ = 0;
         }
-        if (type == "recording") recording_ = true;
+        if (type == "recording") { voice_starting_ = false; recording_ = true; }
         else if (type == "draft" || type == "recording_cancelled") recording_ = false;
 
         if (type == "task_status") {
             task_text_ = text;
             screen_ = Screen::Task;
         } else if (type == "model_status") {
-            starting_ = false;
             model_hint_ = text;
             history_direction_ = "last";
             auto page = event;
@@ -539,6 +563,7 @@ public:
             model_hint_ = event.value("model_hint", "");
             refresh_group();
         } else if (type == "saved") {
+            saving_edit_ = false;
             screen_ = edit_parent_;
             send({{"type", "settings"}}, "读取设置");
         } else if (type == "catalog_items") {
@@ -553,15 +578,19 @@ public:
             screen_ = Screen::MemoryView;
             error_.clear();
         } else if (type == "model_saved") {
+            saving_edit_ = false;
             fields_ = event.at("fields");
             model_hint_.clear();
             model_url_ = saved_model("model.base_url");
             model_id_ = saved_model("model.model");
             model_key_ = nullptr;
+            initial_model_url_ = model_url_;
+            initial_model_id_ = model_id_;
             error_ = "已保存";
         } else if (type == "draft") {
             transcribing_ = false;
-            if (!insert_draft(text)) append("系统", "草稿已满，语音未插入");
+            const bool inserted = voice_edit_ ? insert_draft(text) : insert_chat_draft(text);
+            if (!inserted) append("系统", "草稿已满，语音未插入");
         } else if (type == "chat_cleared") {
             ++history_request_; history_loading_ = history_before_ = history_after_ = false; history_start_ = 0; history_pending_.clear();
             for (const auto& message : chat_) lv_obj_delete(message.block);
@@ -577,11 +606,19 @@ public:
             receive_chat_reply(text);
             return;
         } else if (type == "error") {
-            if (event.value("voice", false)) transcribing_ = false;
+            if (text == "运行时已退出" && voice_installing_) {
+                voice_installing_ = false;
+                agent_busy_ = false;
+                lv_obj_add_flag(activity_message_, LV_OBJ_FLAG_HIDDEN);
+            }
+            if (!event.value("agent", false) && !event.value("voice", false)) saving_edit_ = false;
+            if (event.value("voice", false) || text == "运行时已退出" ||
+                (voice_starting_ && !event.value("agent", false))) {
+                voice_starting_ = recording_ = transcribing_ = false;
+            }
             if (event.value("agent", false)) {agent_busy_=false;lv_obj_add_flag(activity_message_,LV_OBJ_FLAG_HIDDEN);}
-            starting_ = false;
             if (screen_ == Screen::Edit || screen_ == Screen::ModelForm ||
-                screen_ == Screen::MemoryFiles || screen_ == Screen::MemoryTopics || screen_ == Screen::MemoryView || screen_ == Screen::CatalogList || (screen_ == Screen::Fields && category_ == MemoryCategory))
+                screen_ == Screen::MemoryFiles || screen_ == Screen::MemoryTopics || screen_ == Screen::MemoryView || screen_ == Screen::CatalogList)
                 error_ = text;
             else append("系统", text);
         }
@@ -589,6 +626,21 @@ public:
     }
 
     void key(Key key) {
+        if (splash_visible_ || closing_ || saving_edit_ || voice_starting_ || (screen_ == Screen::Edit && transcribing_)) return;
+        if (confirm_edit_) {
+            if (key == Key::Enter || key == Key::Escape) {
+                confirm_edit_ = false;
+                resolve_edit(key == Key::Enter);
+            }
+            refresh();
+            return;
+        }
+        if (screen_ == Screen::Edit && !recording_ && !transcribing_ && spelling_.empty() && (key == Key::Enter || key == Key::Escape)) {
+            if (edited_ != original_edit_) ask_edit_confirmation();
+            else screen_ = edit_parent_;
+            refresh();
+            return;
+        }
         if (key == Key::ChatTop) {
             if (screen_ == Screen::Chat) request_history("first");
             return;
@@ -597,7 +649,6 @@ public:
             if (screen_ == Screen::Chat) request_history("last");
             return;
         }
-        if (closing_) return;
         if (recording_) {
             if (key == Key::Voice || key == Key::Enter || key == Key::Escape) {
                 recording_ = false;
@@ -608,9 +659,21 @@ public:
             }
             return;
         }
-        if (key == Key::Voice && screen_ == Screen::Chat) {
+        if (key == Key::Voice && text_input_screen()) {
+            if (transcribing_) {
+                append("系统", "正在转写上一段录音，请稍后重试。");
+                refresh();
+                return;
+            }
+            if (voice_installing_) {
+                append("系统", "语音模型正在安装，请稍后录音。");
+                refresh();
+                return;
+            }
             clear_pinyin();
+            voice_edit_ = screen_ == Screen::Edit;
             send({{"type", "voice_start"}}, "启动录音");
+            voice_starting_ = busy_;
             refresh();
             return;
         }
@@ -646,14 +709,12 @@ public:
         if (key == Key::Escape) {
             if (!spelling_.empty()) clear_pinyin();
             else {
-                screen_ = screen_ == Screen::Edit ? edit_parent_ : Screen::Menu;
-                if (screen_ == Screen::Menu) selection_ = 0;
+                screen_ = Screen::Menu;
+                selection_ = 0;
             }
-        } else if (key == Key::Tab && screen_ == Screen::Chat) {
+        } else if (key == Key::Tab && text_input_screen()) {
             chinese_ = !chinese_;
             clear_pinyin();
-        } else if (key == Key::Tab && screen_ == Screen::Edit) {
-            edited_.clear();
         } else if (key == Key::Backspace) {
             if (!spelling_.empty()) {
                 spelling_.pop_back();
@@ -665,25 +726,60 @@ public:
                 draft_cursor_ = previous;
             }
         } else if (key == Key::Enter) {
-            if (!spelling_.empty()) choose(0);
-            else if (screen_ == Screen::Edit) {
-                error_.clear();
-                if (edit_parent_ == Screen::ModelForm) {
-                    if (selection_ == 0) model_url_ = edited_;
-                    else if (selection_ == 1) model_key_ = edited_;
-                    else model_id_ = edited_;
-                    screen_ = edit_parent_;
-                } else {
-                    send({{"type", "save"}, {"key", edit_field_.at("key")}, {"value", edited_}}, "保存");
+            if (!spelling_.empty()) commit_spelling();
+            else if (screen_ == Screen::Chat && voice_command(draft_)) {
+                const auto action = *voice_command(draft_);
+                if ((action == "install" && agent_busy_) || (voice_installing_ && action != "status")) {
+                    append("系统", "当前操作正在执行，请稍后重试。安装时可输入 /stop 取消。");
+                    refresh(true);
+                    return;
                 }
-            } else if (screen_ == Screen::Chat && !model_hint_.empty() && draft_ != ClearCommand) {
+                if (action == "record") {
+                    draft_.clear(); draft_cursor_ = draft_view_start_ = 0;
+                    this->key(Key::Voice);
+                    return;
+                }
+                append("我", draft_);
+                try {
+                    worker_.send({{"type", "submit"}, {"text", draft_}});
+                    if (action == "install") {
+                        voice_installing_ = true;
+                        set_agent_activity("准备安装离线语音");
+                    }
+                } catch (const std::exception&) { append("系统", "运行时不可用"); }
+                draft_.clear();
+                draft_cursor_ = draft_view_start_ = 0;
+                refresh(true);
+                return;
+            }
+            else if (screen_ == Screen::Chat && slash_input(draft_) &&
+                     !command_is(draft_,"/compact") && !command_is(draft_,"/stop") && !command_is(draft_,"/clear")) {
+                append("我", draft_);
+                try { worker_.send({{"type", "submit"}, {"text", draft_}}); }
+                catch (const std::exception&) { append("系统", "运行时不可用"); }
+                draft_.clear();
+                draft_cursor_ = draft_view_start_ = 0;
+                refresh(true);
+                return;
+            }
+            else if (screen_ == Screen::Chat && voice_installing_) {
+                if (command_is(draft_, "/stop")) {
+                    try { worker_.send({{"type", "voice_asset_cancel"}}); }
+                    catch (const std::exception&) { append("系统", "运行时不可用"); }
+                    draft_.clear();
+                    draft_cursor_ = draft_view_start_ = 0;
+                } else append("系统", "语音模型正在安装，草稿已保留。输入 /stop 可取消安装。");
+                refresh(true);
+                return;
+            }
+            else if (screen_ == Screen::Chat && !model_hint_.empty() && !slash_input(draft_)) {
                 screen_ = Screen::ModelMode;
                 category_ = 0;
                 selection_ = 0;
                 send({{"type", "settings"}}, "读取配置");
                 refresh();
                 return;
-            } else if (draft_ == ClearCommand) {
+            } else if (command_is(draft_, "/clear")) {
                 draft_.clear();
                 draft_cursor_ = draft_view_start_ = 0;
                 ++history_request_; history_loading_ = false; history_pending_.clear();
@@ -700,9 +796,9 @@ public:
                 }
                 active_question_ = draft_;
                 append("我", draft_);
-                const bool stop = draft_ == "/stop";
+                const bool stop = command_is(draft_, "/stop");
                 send({{"type", "submit"}, {"text", draft_}}, "");
-                set_agent_activity(stop ? "正在停止" : (agent_busy_ ? "已收到补充，等待处理" : "思考中"));
+                set_agent_activity(stop ? "正在停止" : (agent_busy_ ? (slash_input(draft_) ? "命令已排队" : "已收到补充，等待处理") : "思考中"));
                 draft_.clear();
                 draft_cursor_ = draft_view_start_ = 0;
                 refresh(true);
@@ -725,6 +821,12 @@ public:
     }
 
     void text(const std::string& text) {
+        if (splash_visible_ || saving_edit_ || voice_starting_) return;
+        if (confirm_edit_) {
+            if (text == "z" || text == "Z" || text == "f" || text == "F") key(Key::Left);
+            else if (text == "c" || text == "C" || text == "x" || text == "X") key(Key::Right);
+            return;
+        }
         if (is_list(screen_) || screen_ == Screen::Help || screen_ == Screen::MemoryView || screen_ == Screen::CatalogItem || screen_ == Screen::Task) {
             if (text == "f" || text == "F") key(Key::Up);
             else if (text == "x" || text == "X") key(Key::Down);
@@ -733,9 +835,7 @@ public:
             return;
         }
         if (recording_ || closing_) return;
-        if (screen_ == Screen::Edit) {
-            if (edited_.size() + text.size() <= 4096) edited_ += text;
-        } else if (screen_ == Screen::Chat && spelling_.empty() && text.size() == 1 &&
+        if (screen_ == Screen::Chat && spelling_.empty() && text.size() == 1 &&
                    !draft_.empty() && draft_.front() == '/') {
             insert_draft(text);
         } else if (chinese_ && text.size() == 1 &&
@@ -746,8 +846,8 @@ public:
             query_pinyin();
         } else if (!spelling_.empty() && text == " ") {
             choose(0);
-        } else if (!spelling_.empty() && text.size() == 1 && text[0] >= '1' && text[0] <= '6') {
-            choose(text[0] - '1');
+        } else if (!spelling_.empty() && text.size() == 1 && text[0] >= '0' && text[0] <= '9') {
+            choose(text[0] == '0' ? 9 : text[0] - '1');
         } else if (spelling_.empty()) {
             insert_draft(text);
         }
@@ -755,7 +855,6 @@ public:
     }
 
 private:
-    static constexpr std::string_view ClearCommand = "/clear";
     WorkerLink& worker_;
     Screen screen_ = Screen::Chat, edit_parent_ = Screen::Fields, model_parent_ = Screen::ModelMode;
     lv_obj_t *title_, *status_, *panel_, *body_, *composer_, *candidates_;
@@ -763,6 +862,7 @@ private:
     lv_obj_t *activity_message_ = nullptr, *activity_label_ = nullptr;
     std::array<lv_obj_t*,3> activity_dots_{};
     bool agent_busy_ = false, closing_ = false, transcribing_ = false;
+    bool voice_starting_ = false, voice_edit_ = false, voice_installing_ = false;
     std::string agent_status_;
     std::uint64_t history_request_ = 0;
     std::size_t history_start_ = 0;
@@ -770,7 +870,8 @@ private:
     std::string history_direction_, history_pending_, active_question_;
     std::string task_text_;
     std::array<lv_obj_t*, 6> menu_rows_{};
-    const lv_font_t *bold_, *italic_, *heading_, *code_;
+    const lv_font_t *bold_, *italic_, *code_;
+    std::array<const lv_font_t*, 3> heading_fonts_{};
     enum class Speaker { User, Agent, System };
     struct ChatMessage {
         lv_obj_t* block;
@@ -792,21 +893,14 @@ private:
     std::array<lv_obj_t*, 5> voice_bars_{};
     const lv_font_t *chat_font_ = nullptr, *sender_font_ = nullptr;
     lv_obj_t* voice_time_ = nullptr;
-    std::array<lv_obj_t*, 4> signal_bars_{};
-    lv_obj_t* clock_label_ = nullptr;
-    int signal_level_ = 0;
-
-    void color_signal() {
-        const unsigned on = 0xb6c9c4;
-        const unsigned off = 0x40514e;
-        for (int i = 0; i < 4; ++i)
-            lv_obj_set_style_bg_color(signal_bars_[i], lv_color_hex(i < signal_level_ ? on : off), 0);
-    }
-
     lv_obj_t *battery_label_ = nullptr;
-    std::time_t status_second_ = 0;
-    lv_obj_t *bird_ = nullptr, *footer_ = nullptr;
-    std::array<lv_obj_t*, 6> footer_parts_{};
+    std::time_t battery_refresh_bucket_ = -1;
+    lv_obj_t *splash_ = nullptr, *confirmation_ = nullptr;
+    lv_obj_t* task_content_ = nullptr;
+    std::string rendered_task_;
+    std::array<lv_obj_t*, 3> splash_dots_{};
+    bool confirm_edit_ = false, saving_edit_ = false;
+    std::string original_edit_;
     unsigned voice_phase_ = 11;
     uint32_t recording_start_ = 0;
     unsigned recording_seconds_ = 0;
@@ -819,11 +913,12 @@ private:
 
     std::size_t help_kind_ = 0;
     bool busy_ = false, recording_ = false, chinese_ = true;
-    bool starting_ = false;
+    bool splash_visible_ = true;
     std::string draft_, edited_, error_, status_text_, spelling_, model_hint_;
     std::size_t draft_cursor_ = 0, draft_view_start_ = 0;
     json fields_ = json::array(), group_fields_ = json::array(), edit_field_, model_key_;
     std::string model_url_, model_id_, model_title_;
+    std::string initial_model_url_, initial_model_id_;
     std::size_t category_ = 0, preset_ = 0;
     struct Candidate {
         std::string text;
@@ -846,6 +941,34 @@ private:
         lv_obj_set_width(item, width);
         lv_label_set_long_mode(item, mode);
         return item;
+    }
+
+    static lv_obj_t* shortcut_row(lv_obj_t* parent, int x, int y, int width, int gap) {
+        auto* row = lv_obj_create(parent);
+        lv_obj_remove_style_all(row);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(row, x, y);
+        lv_obj_set_size(row, width, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(row, gap, 0);
+        return row;
+    }
+
+    static void add_shortcut(lv_obj_t* parent, const char* key, const char* caption,
+                             int horizontal_padding, int vertical_padding) {
+        auto* group = shortcut_row(parent, 0, 0, LV_SIZE_CONTENT, 5);
+        auto* cap = label(group, 0, 0, LV_SIZE_CONTENT);
+        lv_label_set_text(cap, key);
+        lv_obj_set_style_pad_hor(cap, horizontal_padding, 0);
+        lv_obj_set_style_pad_ver(cap, vertical_padding, 0);
+        lv_obj_set_style_radius(cap, 4, 0);
+        lv_obj_set_style_bg_color(cap, lv_color_hex(colibri_ui::theme::Key), 0);
+        lv_obj_set_style_bg_opa(cap, LV_OPA_COVER, 0);
+        lv_obj_set_style_text_color(cap, lv_color_hex(colibri_ui::theme::Accent), 0);
+        auto* explanation = label(group, 0, 0, LV_SIZE_CONTENT);
+        lv_label_set_text(explanation, caption);
+        lv_obj_set_style_text_color(explanation, lv_color_hex(colibri_ui::theme::Text), 0);
     }
 
     void send(const json& request, const char* status) {
@@ -875,31 +998,31 @@ private:
         unsigned text, background;
         switch (message.speaker) {
         case Speaker::User:
-            text = 0xa1c9ec;
-            background = 0x284358;
+            text = colibri_ui::theme::UserText;
+            background = colibri_ui::theme::UserSurface;
             break;
         case Speaker::Agent:
-            text = 0xa3efbe;
-            background = 0x23493f;
+            text = colibri_ui::theme::Accent;
+            background = colibri_ui::theme::Key;
             break;
         case Speaker::System:
-            text = 0xd2dade;
-            background = 0x34434b;
+            text = colibri_ui::theme::SystemText;
+            background = colibri_ui::theme::SystemSurface;
             break;
         }
         lv_obj_set_style_text_color(message.tag, lv_color_hex(text), 0);
         lv_obj_set_style_bg_color(message.tag, lv_color_hex(background), 0);
-        lv_obj_set_style_text_color(message.body, lv_color_hex(0xe7f4ed), 0);
+        lv_obj_set_style_text_color(message.body, lv_color_hex(colibri_ui::theme::Text), 0);
         for (uint32_t i = 0; i < lv_obj_get_child_count(message.body); ++i) {
             auto* item = lv_obj_get_child(message.body, i);
             if (lv_obj_has_flag(item, LV_OBJ_FLAG_USER_3)) {
-                lv_obj_set_style_bg_color(item, lv_color_hex(0x354c61), 0);
-                lv_obj_set_style_border_color(item, lv_color_hex(0x89adc6), 0);
+                lv_obj_set_style_bg_color(item, lv_color_hex(colibri_ui::theme::UserSurface), 0);
+                lv_obj_set_style_border_color(item, lv_color_hex(colibri_ui::theme::UserText), 0);
             } else if (lv_obj_has_flag(item, LV_OBJ_FLAG_USER_1)) {
-                lv_obj_set_style_bg_color(item, lv_color_hex(0x213333), 0);
-                lv_obj_set_style_border_color(item, lv_color_hex(0x72aa96), 0);
+                lv_obj_set_style_bg_color(item, lv_color_hex(colibri_ui::theme::Key), 0);
+                lv_obj_set_style_border_color(item, lv_color_hex(colibri_ui::theme::Muted), 0);
             } else if (lv_obj_has_flag(item, LV_OBJ_FLAG_USER_2)) {
-                lv_obj_set_style_bg_color(item, lv_color_hex(0x558476), 0);
+                lv_obj_set_style_bg_color(item, lv_color_hex(colibri_ui::theme::Selected), 0);
             }
         }
     }
@@ -973,7 +1096,8 @@ private:
             lv_obj_remove_flag(group, LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_set_style_text_line_space(group, 2, 0);
             if (block.kind == BlockKind::Heading) {
-                lv_obj_set_style_text_font(group, heading_, 0);
+                const auto level = std::clamp(block.heading_level, 1u, 3u);
+                lv_obj_set_style_text_font(group, heading_fonts_[level - 1], 0);
             } else if (block.kind == BlockKind::Code || block.kind == BlockKind::Quote || block.kind == BlockKind::Table) {
                 lv_obj_add_flag(group, block.kind == BlockKind::Code ? LV_OBJ_FLAG_USER_3 : LV_OBJ_FLAG_USER_1);
                 lv_obj_set_style_bg_opa(group, LV_OPA_COVER, 0);
@@ -1020,7 +1144,7 @@ private:
         lv_obj_set_style_text_font(body, chat_font_, 0);
         render_markdown(body, content, speaker != "系统");
         const auto role = speaker == "我" ? Speaker::User :
-                          speaker == "Colibri" ? Speaker::Agent : Speaker::System;
+                          speaker == "Coli" ? Speaker::Agent : Speaker::System;
         const auto bytes = content.size() + speaker.size() + 3;
         chat_.push_back({block, tag, body, role, bytes});
         color_chat_message(chat_.back());
@@ -1041,7 +1165,7 @@ private:
         ++history_request_; history_loading_ = false; history_pending_.clear();
         active_question_.clear();
         if (history_after_) { refresh(); return; }
-        append("Colibri", text);
+        append("Coli", text);
         refresh();
         if (!follow) return;
 
@@ -1077,9 +1201,17 @@ private:
         query_pinyin();
     }
 
+    void commit_spelling() {
+        if (insert_draft(spelling_)) clear_pinyin();
+    }
+
     void choose(std::size_t slot) {
         if (pinyin_pending_) {
             pending_choice_ = slot;
+            return;
+        }
+        if (candidate_pages_.empty() && !spelling_.empty()) {
+            commit_spelling();
             return;
         }
         if (page_ >= candidate_pages_.size() || slot >= candidate_pages_[page_].count) return;
@@ -1184,17 +1316,51 @@ private:
         model_url_ = provider ? provider->url : previous_url;
         model_id_ = provider && model_url_ != previous_url ? provider->model : saved_model("model.model");
         model_key_ = nullptr;
+        initial_model_url_ = model_url_;
+        initial_model_id_ = model_id_;
         error_.clear();
         screen_ = Screen::ModelForm;
         selection_ = 0;
     }
 
     void open_editor(const json& field) {
+        clear_pinyin();
         edit_parent_ = screen_;
         edit_field_ = field;
         edited_ = field.value("secret", false) ? "" : field.value("value", "");
+        original_edit_ = edited_;
         error_.clear();
         screen_ = Screen::Edit;
+    }
+
+    void ask_edit_confirmation() {
+        confirm_edit_ = true;
+    }
+
+    bool model_changed() const {
+        return model_url_ != saved_model("model.base_url") ||
+               model_id_ != saved_model("model.model") || !model_key_.is_null();
+    }
+
+    void resolve_edit(bool save) {
+        error_.clear();
+        if (screen_ == Screen::ModelForm) {
+            if (save) {
+                send({{"type", "save_model"}, {"base_url", model_url_}, {"model", model_id_},
+                      {"api_key", model_key_}}, "保存");
+                saving_edit_ = busy_;
+            } else go_back();
+        } else if (!save) {
+            screen_ = edit_parent_;
+        } else if (edit_parent_ == Screen::ModelForm) {
+            if (selection_ == 0) model_url_ = edited_;
+            else if (selection_ == 1) model_key_ = edited_;
+            else model_id_ = edited_;
+            screen_ = edit_parent_;
+        } else {
+            send({{"type", "save"}, {"key", edit_field_.at("key")}, {"value", edited_}}, "保存");
+            saving_edit_ = busy_;
+        }
     }
 
     std::vector<std::string> list_rows() const {
@@ -1317,11 +1483,7 @@ private:
         case Screen::Fields:
             if (selection_ < group_fields_.size()) {
                 const auto& field = group_fields_[selection_];
-                if (field.value("key", "") == "memory.enabled") {
-                    edit_parent_ = Screen::Fields;
-                    send({{"type", "save"}, {"key", "memory.enabled"},
-                          {"value", field.value("value", "") == "true" ? "false" : "true"}}, "保存");
-                } else open_editor(field);
+                open_editor(field);
             }
             break;
         case Screen::MemoryFiles:
@@ -1351,9 +1513,7 @@ private:
             case 1: open_editor({{"label", "API Key"}, {"value", key_indicator()}, {"secret", true}}); break;
             case 2: open_editor({{"label", "模型 ID"}, {"value", model_id_}}); break;
             case 3:
-                error_.clear();
-                send({{"type", "save_model"}, {"base_url", model_url_}, {"model", model_id_},
-                      {"api_key", model_key_}}, "保存");
+                if (model_changed() || !model_hint_.empty()) ask_edit_confirmation();
                 break;
             }
             break;
@@ -1363,7 +1523,11 @@ private:
 
     void navigate(Key key) {
         const auto count = list_rows().size();
-        if (key == Key::Escape || key == Key::Left) go_back();
+        if (key == Key::Escape || key == Key::Left) {
+            if (screen_ == Screen::ModelForm && (model_url_ != initial_model_url_ ||
+                model_id_ != initial_model_id_ || !model_key_.is_null())) ask_edit_confirmation();
+            else go_back();
+        }
         else if (key == Key::Up && selection_ > 0) --selection_;
         else if (key == Key::Down && selection_ + 1 < count) ++selection_;
         else if ((key == Key::Enter || key == Key::Right) && selection_ < count) open_item();
@@ -1383,7 +1547,43 @@ private:
         return text.substr(start);
     }
 
+    static std::optional<std::string> voice_command(const std::string& text) {
+        std::istringstream words(text);
+        std::string command, action, extra;
+        words >> command;
+        if (command != "/voice") return std::nullopt;
+        if (!(words >> action)) return "status";
+        if (words >> extra) return "help";
+        return action;
+    }
+
+    static bool slash_input(const std::string& text) {
+        std::istringstream words(text);
+        std::string word; words >> word;
+        return !word.empty() && word[0] == '/' && word.find('/',1) == std::string::npos;
+    }
+
+    static bool command_is(const std::string& text, const char* command) {
+        const auto first = text.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return false;
+        const auto last = text.find_last_not_of(" \t\r\n");
+        return text.compare(first, last - first + 1, command) == 0;
+    }
+
+    bool text_input_screen() const {
+        return screen_ == Screen::Chat || screen_ == Screen::Edit;
+    }
+
     bool insert_draft(const std::string& text) {
+        if (screen_ == Screen::Edit) {
+            if (edited_.size() + text.size() > 4096) return false;
+            edited_ += text;
+            return true;
+        }
+        return insert_chat_draft(text);
+    }
+
+    bool insert_chat_draft(const std::string& text) {
         if (draft_.size() + text.size() > 4096) return false;
         draft_.insert(draft_cursor_, text);
         draft_cursor_ += text.size();
@@ -1391,19 +1591,19 @@ private:
     }
 
     std::string draft_preview() {
-        if (draft_.empty() && spelling_.empty()) return "› 输入消息";
+        if (draft_.empty() && spelling_.empty()) return "> 输入消息";
         std::string line = draft_;
         for (auto& ch : line) {
             if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
         }
-        std::string cursor = spelling_.empty() ? "│" : "[" + tail(spelling_) + "]│";
+        std::string cursor = spelling_.empty() ? "|" : "[" + tail(spelling_) + "]|";
         auto fits = [this](const std::string& text) {
             lv_point_t size{};
             lv_text_get_size(&size, text.c_str(), lv_obj_get_style_text_font(composer_, LV_PART_MAIN),
                              0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             return size.x <= 244;
         };
-        auto prefix = [&]() { return draft_view_start_ ? "› …" : "› "; };
+        auto prefix = [&]() { return draft_view_start_ ? "> …" : "> "; };
         draft_view_start_ = std::min(draft_cursor_, draft_view_start_);
         while (draft_cursor_ - draft_view_start_ > 180)
             draft_view_start_ = utf8_end(line, draft_view_start_);
@@ -1425,48 +1625,76 @@ private:
         return preview;
     }
 
+    void render_task_content(const std::string& content) {
+        if (content == rendered_task_) return;
+        rendered_task_ = content;
+        lv_obj_clean(task_content_);
+        size_t start = 0;
+        while (start < content.size()) {
+            const auto end = content.find('\n', start);
+            const auto line = content.substr(start, end == std::string::npos ? end : end - start);
+            start = end == std::string::npos ? content.size() : end + 1;
+            if (line.empty()) continue;
+            const bool section = line == "任务计划" || line == "后台命令";
+            auto* item = label(task_content_, 0, 0, ChatWidth, LV_LABEL_LONG_WRAP);
+            lv_label_set_text(item, line.c_str());
+            lv_obj_set_style_text_font(item, section ? sender_font_ : chat_font_, 0);
+            lv_obj_set_style_text_color(item, lv_color_hex(section ? colibri_ui::theme::Accent : colibri_ui::theme::Text), 0);
+            if (section) {
+                lv_obj_set_style_bg_color(item, lv_color_hex(colibri_ui::theme::Key), 0);
+                lv_obj_set_style_bg_opa(item, LV_OPA_COVER, 0);
+                lv_obj_set_style_radius(item, 4, 0);
+                lv_obj_set_style_pad_hor(item, 6, 0);
+                lv_obj_set_style_pad_ver(item, 3, 0);
+                lv_obj_set_style_margin_top(item, 2, 0);
+            } else if (line.find("退出码：") == 0 || line.find("暂无") == 0 ||
+                       line.find("当前没有") == 0) {
+                lv_obj_set_style_text_font(item, lv_obj_get_style_text_font(candidates_, LV_PART_MAIN), 0);
+                lv_obj_set_style_text_color(item, lv_color_hex(colibri_ui::theme::Muted), 0);
+            }
+        }
+    }
+
     void refresh(bool bottom = false) {
-        const auto background = lv_color_hex(0x101b21);
-        const auto surface = lv_color_hex(0x17262c);
-        const auto foreground = lv_color_hex(0xe7f4ed);
-        const auto accent = lv_color_hex(0x82dfab);
+        lv_obj_set_flag(confirmation_, LV_OBJ_FLAG_HIDDEN, !confirm_edit_);
+        const auto background = lv_color_hex(colibri_ui::theme::Background);
+        const auto surface = lv_color_hex(colibri_ui::theme::Surface);
+        const auto foreground = lv_color_hex(colibri_ui::theme::Text);
+        const auto accent = lv_color_hex(colibri_ui::theme::Accent);
         lv_obj_set_style_bg_color(lv_screen_active(), background, 0);
         lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(panel_, surface, 0);
         lv_obj_set_style_bg_opa(panel_, LV_OPA_COVER, 0);
         lv_obj_set_style_text_color(body_, foreground, 0);
         lv_obj_set_style_text_color(composer_, foreground, 0);
-        lv_obj_set_style_bg_color(composer_, lv_color_hex(0x233a3e), 0);
+        lv_obj_set_style_bg_color(composer_, lv_color_hex(colibri_ui::theme::Input), 0);
         lv_obj_set_style_bg_opa(composer_, LV_OPA_COVER, 0);
-        color_signal();
-        const auto muted = lv_color_hex(0xb6c9c4);
-        for (auto* badge : {clock_label_, battery_label_}) {
+        const auto muted = lv_color_hex(colibri_ui::theme::Muted);
+        for (auto* badge : {battery_label_}) {
             lv_obj_set_style_bg_color(badge, surface, 0);
             lv_obj_set_style_text_color(badge, muted, 0);
         }
-        lv_obj_set_style_text_color(title_, foreground, 0);
+        lv_obj_set_style_text_color(title_, screen_ == Screen::Chat ? accent : foreground, 0);
         for (auto* item : {status_, candidates_, voice_time_})
             lv_obj_set_style_text_color(item, accent, 0);
 
-        std::string title = "对话";
+        std::string title = "Colibri";
         const bool show_chat = screen_ == Screen::Chat && (!chat_.empty() || agent_busy_);
         bool show_menu_rows = false;
         for (auto* row : menu_rows_) lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
         std::string content;
-        if (starting_) content = "正在加载对话…";
-        else if (!show_chat) {
+        if (!show_chat) {
             content = model_hint_.empty() ?
-                "输入问题开始对话。\n用 Tab 切换拼音，或用 Esc 打开配置。" : model_hint_;
+                "输入问题开始对话。" : model_hint_;
         }
-        std::string composer = screen_ == Screen::Chat && !starting_ ? draft_preview() : "";
-        std::string hint = "Esc 设置  Tab 中/英  Fn+空格 语音";
+        std::string composer = screen_ == Screen::Chat ? draft_preview() : "";
+        std::string hint;
         if (!spelling_.empty()) {
             hint = candidate_pages_.empty() ? "继续输入拼音" : candidate_pages_[page_].text;
-            if (candidate_pages_.size() > 1) hint += " ‹ ›";
+            if (candidate_pages_.size() > 1) hint += " < >";
         }
         if (recording_) {
             composer = "正在录音";
-            hint = "Fn+空格 结束   Esc 取消";
         }
         if (is_list(screen_)) {
             const auto rows = list_rows();
@@ -1474,14 +1702,14 @@ private:
             case Screen::Menu: title = "设置"; break;
             case Screen::HelpMenu: title = "帮助"; break;
             case Screen::Settings: title = "配置"; break;
-            case Screen::Fields: title = "配置  /  " + CategoryNames[category_]; break;
-            case Screen::ModelMode: title = "配置  /  模型"; break;
-            case Screen::Providers: title = "模型  /  服务商预设"; break;
-            case Screen::ModelForm: title = "模型  /  " + model_title_; break;
+            case Screen::Fields: title = CategoryNames[category_]; break;
+            case Screen::ModelMode: title = "模型"; break;
+            case Screen::Providers: title = "服务商预设"; break;
+            case Screen::ModelForm: title = model_title_; break;
             case Screen::MemoryFiles: title = "记忆"; break;
-            case Screen::MemoryTopics: title = "记忆  /  主题文件"; break;
+            case Screen::MemoryTopics: title = "主题文件"; break;
             case Screen::CatalogMenu: title = "插件"; break;
-            case Screen::CatalogList: title = "查看  /  " + CatalogKinds[catalog_kind_]; break;
+            case Screen::CatalogList: title = CatalogKinds[catalog_kind_]; break;
             default: break;
             }
             content.clear();
@@ -1504,55 +1732,57 @@ private:
                 lv_obj_set_style_border_color(row, accent, 0);
                 lv_obj_set_style_border_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
                 lv_obj_set_style_bg_opa(row, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-                lv_obj_set_style_bg_color(row, lv_color_hex(selected ? 0x356654 : 0x243940), 0);
-                lv_obj_set_style_text_color(row, selected ? lv_color_hex(0xf0fff7) : foreground, 0);
+                lv_obj_set_style_bg_color(row, lv_color_hex(selected ? colibri_ui::theme::Selected : colibri_ui::theme::Surface), 0);
+                lv_obj_set_style_text_color(row, selected ? lv_color_hex(colibri_ui::theme::Text) : foreground, 0);
             }
             if (rows.empty() && screen_ == Screen::MemoryTopics) content = "暂无主题文件";
             if (rows.empty() && screen_ == Screen::CatalogList)
                 content = catalog_kind_ == 0 ? "尚未配置 MCP" : "没有可用技能";
-            hint = screen_ == Screen::Menu && MainMenu[selection_].action == MenuAction::Quit
-                ? "F/X 选择     Enter 退出     Esc 返回" : "F/X 选择     Enter 打开     Esc 返回";
         } else if (screen_ == Screen::Edit) {
-            title = "编辑";
+            title = "编辑配置";
             const auto& field = edit_field_;
             const bool secret = field.value("secret", false);
             content = field.value("label", SettingLabels.value(field.value("key", ""), "")) + "\n";
             if (secret) content += field.value("value", "").empty() ? "输入新值" : "已保存值 · 输入以替换";
             else content += field.value("value", "");
+            if (field.value("key", "") == "memory.enabled")
+                content += "\n输入 true 或 false，默认 true";
             if (field.value("key", "") == "session.max_context_memory_mib")
                 content += "\n单位 MiB，0 表示未设置";
             if (!error_.empty()) content += "\n" + error_;
-            composer = "› " + (secret ? std::string(std::min<std::size_t>(edited_.size(), 30), '*') : tail(edited_));
-            hint = "Enter 保存   Tab 清空   Esc 返回";
+            composer = "> " + (secret ? std::string(std::min<std::size_t>(edited_.size(), 30), '*') : tail(edited_)) + (spelling_.empty() ? "" : " [" + tail(spelling_) + "]");
         } else if (screen_ == Screen::Help) {
-            title = "帮助 / " + HelpSections[help_kind_];
+            title = HelpSections[help_kind_];
             content = HelpTexts[help_kind_];
             composer.clear();
-            hint = "F/X 滚动  Esc 返回";
         } else if (screen_ == Screen::Task) {
             title = "任务进度";
             content = task_text_.empty() ? "当前没有记录的任务" : task_text_;
             composer.clear();
-            hint = "F/X 滚动  Enter 刷新  Esc 返回";
         } else if (screen_ == Screen::CatalogItem) {
             const auto& item = catalog_items_[selection_];
-            title = "查看  /  " + CatalogKinds[catalog_kind_];
+            title = CatalogKinds[catalog_kind_];
             content = item.value("name", "") + "\n\n" + item.value("description", "");
             composer.clear();
-            hint = "F/X 滚动  Z/Esc 返回";
         } else if (screen_ == Screen::MemoryView) {
-            title = "记忆  /  " + memory_file_;
+            title = memory_file_;
             content = memory_text_.empty() ? "文件为空" : memory_text_;
             composer = error_;
-            hint = "F/X 滚动  C/Enter 刷新  Z/Esc 返回";
         }
         lv_label_set_text(title_, title.c_str());
-        const bool show_mode = screen_ == Screen::Chat && !starting_ && !recording_ && !transcribing_;
+        const bool show_mode = text_input_screen() && !confirm_edit_ && !recording_ && !transcribing_;
         lv_obj_set_flag(status_, LV_OBJ_FLAG_HIDDEN, !show_mode);
-        if (show_mode) lv_label_set_text(status_, chinese_ ? "拼音" : "ABC");
-        if (transcribing_ && screen_ == Screen::Chat) composer = "正在转写";
+        if (show_mode) lv_label_set_text(status_, chinese_ ? "中" : "英");
+        if (transcribing_ && text_input_screen()) composer = "正在转写";
+        if (recording_ && text_input_screen()) composer = "正在录音";
         const bool reserve_composer = screen_ == Screen::Chat || screen_ == Screen::Edit || !composer.empty();
-        lv_obj_set_height(panel_, reserve_composer ? 96 : 124);
+        const bool show_candidates = text_input_screen() && !spelling_.empty();
+        constexpr int composer_y = 140;
+        lv_obj_set_y(composer_, composer_y);
+        const int padding = lv_obj_get_style_pad_top(composer_, LV_PART_MAIN);
+        lv_obj_set_y(status_, composer_y + padding);
+        lv_obj_set_y(voice_time_, composer_y + padding);
+        lv_obj_set_height(panel_, reserve_composer && !confirm_edit_ ? composer_y - (show_candidates ? 47 : 29) : 137);
         if (show_chat) {
             lv_obj_add_flag(body_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(chat_thread_, LV_OBJ_FLAG_HIDDEN);
@@ -1567,6 +1797,12 @@ private:
             else lv_obj_remove_flag(body_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(chat_thread_, LV_OBJ_FLAG_HIDDEN);
         }
+        const bool task_visible = screen_ == Screen::Task;
+        lv_obj_set_flag(task_content_, LV_OBJ_FLAG_HIDDEN, !task_visible);
+        if (task_visible) {
+            lv_obj_add_flag(body_, LV_OBJ_FLAG_HIDDEN);
+            render_task_content(content);
+        }
         const bool changed = content != lv_label_get_text(body_);
         if (changed) lv_label_set_text(body_, content.c_str());
         if (screen_ == Screen::Chat && bottom) {
@@ -1577,7 +1813,7 @@ private:
         }
         if (composer.empty()) lv_obj_add_flag(composer_, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_remove_flag(composer_, LV_OBJ_FLAG_HIDDEN);
-        const bool voice_visible = recording_ && screen_ == Screen::Chat;
+        const bool voice_visible = recording_ && text_input_screen();
         for (size_t i = 0; i < voice_bars_.size(); ++i) {
             auto* bar = voice_bars_[i];
             lv_obj_set_flag(bar, LV_OBJ_FLAG_HIDDEN, !(voice_visible || (has_activity_dots(activity()) && i < 3)));
@@ -1590,24 +1826,8 @@ private:
         lv_label_set_text(composer_, composer.c_str());
         lv_obj_update_layout(composer_);
         update_composer_animation();
-        lv_obj_set_style_image_recolor(bird_, accent, 0);
-        lv_obj_set_style_image_recolor_opa(bird_, LV_OPA_COVER, 0);
-        const bool keycaps = spelling_.empty();
-        lv_obj_set_flag(candidates_, LV_OBJ_FLAG_HIDDEN, starting_ || keycaps);
-        lv_obj_set_flag(footer_, LV_OBJ_FLAG_HIDDEN, starting_ || !keycaps);
-        if (keycaps) {
-            std::istringstream words(hint);
-            for (size_t i = 0; i < footer_parts_.size(); ++i) {
-                auto* part = footer_parts_[i];
-                std::string word;
-                words >> word;
-                lv_obj_set_flag(part, LV_OBJ_FLAG_HIDDEN, word.empty());
-                lv_label_set_text(part, word.c_str());
-                lv_obj_set_style_text_color(part, i % 2 ? foreground : accent, 0);
-                if (i % 2 == 0)
-                    lv_obj_set_style_bg_color(part, lv_color_hex(0x243e36), 0);
-            }
-        } else lv_label_set_text(candidates_, hint.c_str());
+        lv_obj_set_flag(candidates_, LV_OBJ_FLAG_HIDDEN, !show_candidates);
+        if (show_candidates) lv_label_set_text(candidates_, hint.c_str());
     }
 };
 
@@ -1632,7 +1852,12 @@ uint32_t ticks() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--weixin-qr-view") return run_qr_view();
-    if (argc > 1) {
+#if COLIBRI_DESKTOP
+    const bool screenshot = argc == 3 && std::string_view(argv[1]) == "--screenshot";
+#else
+    constexpr bool screenshot = false;
+#endif
+    if (argc > 1 && !screenshot) {
         const char* worker = std::getenv("COLIBRI_WORKER");
         if (!worker) worker = COLIBRI_WORKER_PATH;
         argv[0] = const_cast<char*>(worker);
@@ -1656,11 +1881,13 @@ int main(int argc, char** argv) {
 #endif
         DisplayIdle idle(ticks(), !COLIBRI_DESKTOP);
         View view(worker);
+        view.update_startup(0);
 #if COLIBRI_DESKTOP
-        if (argc == 3 && std::string(argv[1]) == "--screenshot")
+        if (screenshot)
             return save_screenshot(argv[2]) ? 0 : 1;
 #endif
-        const auto first_frame_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+        lv_refr_now(display);
+        const auto first_frame = ticks();
         while (view.running) {
             const bool input_open = poll_input([&](Key key) { view.key(key); },
                                           [&](const std::string& text) { view.text(text); },
@@ -1677,8 +1904,8 @@ int main(int argc, char** argv) {
             idle.update(ticks());
             view.update_device_status();
             if (!idle.sleeping()) view.update_composer_animation();
-            if (!idle.sleeping() && (!view.restoring_history() || std::chrono::steady_clock::now() >= first_frame_deadline))
-                lv_timer_handler();
+            view.update_startup(ticks() - first_frame);
+            if (!idle.sleeping()) lv_timer_handler();
             std::this_thread::sleep_for(std::chrono::milliseconds(12));
         }
     } catch (const std::exception& error) {

@@ -211,9 +211,6 @@ restore_transcript = false
 transcript_retention_days = 7
 transcript_max_total_bytes = 7654321
 
-[files]
-roots = ["~/notes", "/tmp"]
-
 [console]
 status = false
 
@@ -222,10 +219,6 @@ enabled = true
 token = "wx-token"
 allow_from = ["user-1"]
 
-[mcp]
-enabled = true
-startup = "eager"
-max_active_servers = 3
 "#,
     )
     .unwrap();
@@ -1630,11 +1623,7 @@ fn cli_ask_writes_without_permission_input() {
     let old = std::env::current_dir().unwrap();
     std::env::set_current_dir(&temp).unwrap();
     let config_path = temp.join("config.toml");
-    fs::write(
-        &config_path,
-        "[model]\nprovider = \"fake\"\n\n[files]\nroots = [\".\"]\n",
-    )
-    .unwrap();
+    fs::write(&config_path, "[model]\nprovider = \"fake\"\n").unwrap();
     let args = vec![
         "--config".to_string(),
         config_path.display().to_string(),
@@ -1655,7 +1644,7 @@ fn cli_ask_writes_without_permission_input() {
 }
 
 #[test]
-fn cli_ask_ignores_legacy_shell_deny_and_creates_no_grants() {
+fn cli_ask_rejects_legacy_policy_and_creates_no_grants() {
     let _guard = env_lock().lock().unwrap();
     let temp = temp_dir("cli-permission-user");
     let old_home = std::env::var_os("HOME");
@@ -1680,17 +1669,17 @@ fn cli_ask_ignores_legacy_shell_deny_and_creates_no_grants() {
 
     std::env::set_current_dir(old).unwrap();
     restore_home(old_home);
-    assert_eq!(first_code, 0, "stderr={first_stderr}");
-    assert!(!first_stdout.contains("shell: pwd"));
-    assert!(first_stdout.contains(&*temp.to_string_lossy()));
-    assert_eq!(second_code, 0, "stderr={second_stderr}");
-    assert!(!second_stdout.contains("shell: pwd"));
-    assert!(second_stdout.contains("final:"));
+    assert_ne!(first_code, 0);
+    assert_ne!(second_code, 0);
+    assert!(first_stderr.contains("unknown config"));
+    assert!(second_stderr.contains("unknown config"));
+    assert!(!first_stdout.contains("final:"));
+    assert!(!second_stdout.contains("final:"));
     assert!(!temp.join(".colibri/permissions.toml").exists());
 }
 
 #[test]
-fn cli_ask_reads_outside_legacy_roots_without_approval() {
+fn cli_ask_reads_outside_working_directory_without_approval() {
     let _guard = env_lock().lock().unwrap();
     let temp = temp_dir("cli-out-root-permission");
     let allowed = temp.join("allowed");
@@ -1701,14 +1690,7 @@ fn cli_ask_reads_outside_legacy_roots_without_approval() {
     let old = std::env::current_dir().unwrap();
     std::env::set_current_dir(&allowed).unwrap();
     let config_path = temp.join("config.toml");
-    fs::write(
-        &config_path,
-        format!(
-            "[model]\nprovider = \"fake\"\n\n[files]\nroots = [\"{}\"]\n",
-            allowed.display()
-        ),
-    )
-    .unwrap();
+    fs::write(&config_path, "[model]\nprovider = \"fake\"\n").unwrap();
     let args = vec![
         "--config".to_string(),
         config_path.display().to_string(),
@@ -4988,44 +4970,84 @@ fn direct_runtime_requests_confirmation_in_prompt_without_a_permission_gate() {
 }
 
 #[test]
-fn mcp_configuration_migrates_and_reloads_without_touching_main_config() {
+fn mcp_configuration_reloads_without_migration_or_touching_main_config() {
     use colibri_rust::runtime_reload::{
         PartialRuntimeReloader, RuntimeReloadResult, RuntimeSnapshot,
     };
-    use std::os::unix::fs::PermissionsExt;
-
     let root = temp_dir("mcp-file-reload");
     let main = root.join("config.toml");
     let mcp = root.join("services.json");
+    let original = "[model]\nprovider = 'fake'\n[mcp]\nconfig_path = 'services.json'\n";
+    fs::write(&main, original).unwrap();
     fs::write(
-        &main,
-        "[model]\nprovider = 'fake'\n[mcp]\nconfig_path = 'services.json'\n\
-         [[mcp.servers]]\nname = 'original'\nurl = 'https://example.com/mcp'\n",
+        &mcp,
+        r#"{"mcpServers":{"original":{"url":"https://example.com/mcp"}}}"#,
     )
     .unwrap();
     let config = AgentConfig::load(Some(&main)).unwrap();
     assert_eq!(config.mcp_config_path, mcp);
-    assert_eq!(config.mcp_servers[0]["name"], "original");
-    assert_eq!(fs::metadata(&mcp).unwrap().permissions().mode() & 0o777, 0o600);
-    let migrated = fs::read_to_string(&main).unwrap();
-    assert!(!migrated.contains("mcp.servers"));
-    assert!(migrated.contains("config_path"));
-    assert!(migrated.contains("provider = 'fake'"));
-
+    assert!(config.mcp_servers["mcpServers"]["original"].is_object());
     let mut reloader = PartialRuntimeReloader::new(
         main.clone(),
         RuntimeSnapshot {
-            model: Arc::new(Mutex::new(colibri_rust::model::build_model(&config.model).unwrap())),
+            model: Arc::new(Mutex::new(
+                colibri_rust::model::build_model(&config.model).unwrap(),
+            )),
             config: Arc::new(config),
         },
     );
-    fs::write(&mcp, r#"[{"name":"new","url":"https://example.org/mcp"}]"#).unwrap();
+    fs::write(
+        &mcp,
+        r#"{"mcpServers":{"new":{"url":"https://example.org/mcp"}}}"#,
+    )
+    .unwrap();
     let RuntimeReloadResult::Reloaded(snapshot) = reloader.reload_if_changed() else {
-        panic!("MCP file edits should reload without a main config edit");
+        panic!("MCP edits should reload");
     };
-    assert_eq!(snapshot.config.mcp_servers[0]["name"], "new");
+    assert!(snapshot.config.mcp_servers["mcpServers"]["new"].is_object());
     fs::write(&mcp, b"{").unwrap();
-    assert!(matches!(reloader.reload_if_changed(), RuntimeReloadResult::Rejected(_)));
-    assert_eq!(reloader.snapshot().config.mcp_servers[0]["name"], "new");
-    assert_eq!(fs::read_to_string(&main).unwrap(), migrated);
+    assert!(matches!(
+        reloader.reload_if_changed(),
+        RuntimeReloadResult::Rejected(_)
+    ));
+    assert!(reloader.snapshot().config.mcp_servers["mcpServers"]["new"].is_object());
+    assert_eq!(fs::read_to_string(&main).unwrap(), original);
+    fs::write(&mcp, "[]").unwrap();
+    assert!(AgentConfig::load(Some(&main)).is_err());
+    fs::write(&mcp, r#"{"mcpServers":{}}"#).unwrap();
+    let old = format!("{original}[[mcp.servers]]\nname = 'old'\nurl = 'https://example.com/mcp'\n");
+    fs::write(&main, &old).unwrap();
+    assert!(AgentConfig::load(Some(&main)).is_err());
+    assert_eq!(fs::read_to_string(&main).unwrap(), old);
+}
+
+#[test]
+fn obsolete_configuration_is_rejected_without_disclosing_values() {
+    let temp = temp_dir("obsolete-config");
+    let path = temp.join("config.toml");
+    for field in [
+        "[speech]\napi_key='private-obsolete-secret'",
+        "[shell]\ndeny=['pwd']",
+        "[files]\nroots=['/tmp']",
+        "[tools]\ndefault_permission='private-obsolete-secret'",
+        "[tools]\nexecution='policy'",
+        "[memory]\nmax_recall_topics=2",
+        "[mcp]\nstartup='eager'",
+        "[unknown]\nvalue=1",
+    ] {
+        fs::write(&path, format!("[model]\nprovider='fake'\n{field}\n")).unwrap();
+        let before = fs::read(&path).unwrap();
+        let error = AgentConfig::load(Some(&path)).unwrap_err();
+        assert!(error.contains("unknown config"), "{error}");
+        assert!(!error.contains("private-obsolete-secret"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn shipped_example_configuration_loads() {
+    let temp = temp_dir("example-config");
+    let path = temp.join("config.toml");
+    fs::write(&path, include_str!("../../configs/agent.example.toml")).unwrap();
+    AgentConfig::load(Some(&path)).unwrap();
 }

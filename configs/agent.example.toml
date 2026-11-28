@@ -32,7 +32,6 @@ max_image_bytes = 4194304
 [session]
 # 可选上下文内存预算，单位 MiB；省略或 0 不额外限制。
 # max_context_memory_mib = 10
-# 单次用户请求内允许的最大工具调用轮数。
 # REPL 空闲自动退出是否启用。
 idle_exit_enabled = false
 # REPL 空闲自动退出等待秒数。
@@ -49,20 +48,10 @@ transcript_max_total_bytes = 134217728
 [tools]
 # 启用的工具类别。
 enabled = ["shell", "files", "image", "memory", "skills"]
-# 默认权限策略；当前值表示只读默认允许、写入/执行需要确认。
-default_permission = "allow_read_confirm_write"
 # 单次工具结果写入上下文前的最大字符数。
 max_result_chars = 32000
 # shell.run 单次命令超时时间，单位秒。
 max_shell_seconds = 30
-
-[shell]
-# 永远拒绝执行的 shell 可执行名。
-deny = ["rm", "shutdown", "reboot", "mkfs", "dd", "sudo"]
-
-[files]
-# 默认允许文件工具访问的根目录；启动目录也会被默认允许，生成产物优先放入 workspace。
-roots = ["~/.colibri/workspace", "/tmp/colibri"]
 
 [skills]
 # 本地 skill 目录（仅支持单一目录）。

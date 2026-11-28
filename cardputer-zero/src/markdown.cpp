@@ -101,6 +101,8 @@ int enter_block(MD_BLOCKTYPE type, void* detail, void* user) {
         break;
     case MD_BLOCK_H:
         s.start(BlockKind::Heading);
+        if (!s.overflow)
+            s.blocks.back().heading_level = static_cast<MD_BLOCK_H_DETAIL*>(detail)->level;
         break;
     case MD_BLOCK_CODE:
         s.start(BlockKind::Code);

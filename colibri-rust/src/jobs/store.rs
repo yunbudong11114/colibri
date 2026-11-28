@@ -122,6 +122,7 @@ mod tests {
             bytes: 0,
             created: 0,
             label: "fixture".into(),
+            description: String::new(),
             error: None,
         }
     }

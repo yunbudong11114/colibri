@@ -110,6 +110,22 @@ impl App {
     }
 
     fn ask(&mut self, prompt: &str) -> Result<String, String> {
+        if let Some(command) = crate::slash::parse(prompt) {
+            if let Some(notice) = crate::slash::chat_notice(&command) {
+                return Ok(notice.into());
+            }
+        }
+        if crate::mcp::is_command(prompt) {
+            return crate::mcp::command(&self.settings.config()?.mcp_servers, prompt).unwrap();
+        }
+        if let Some(action) = crate::voice_assets::command(prompt) {
+            return crate::voice_assets::run(&self.settings.home, action, |text| {
+                (self.notice)(text)
+            });
+        }
+        if prompt.trim() == "/time" {
+            return crate::time_context::system_time();
+        }
         let fingerprint = config_fingerprint(&self.settings.home.join("config.toml"));
         let mcp_changed = self.session.as_ref().is_some_and(|session| {
             config_fingerprint(&session.config.mcp_config_path) != self.loaded_mcp
@@ -188,11 +204,14 @@ impl App {
         } else {
             None
         };
-        let response =
-            self.session
-                .as_mut()
-                .unwrap()
-                .submit(if superseded { "/stop" } else { prompt });
+        let response = if superseded {
+            Ok(crate::messages::AgentResponse {
+                text: String::new(),
+                error_type: None,
+            })
+        } else {
+            self.session.as_mut().unwrap().submit(prompt)
+        };
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(thread) = pump {
             let _ = thread.join();
@@ -214,20 +233,6 @@ impl App {
         Ok(config.memory.root)
     }
 
-    fn mcp(
-        &self,
-        name: &str,
-        operation: &str,
-        target: &str,
-        arguments: Value,
-    ) -> Result<Value, String> {
-        let server = mcp::servers(&self.settings.config()?.mcp_servers)?
-            .into_iter()
-            .find(|server| server.name == name)
-            .ok_or("未找到 MCP 服务器")?;
-        mcp::operation(&server, operation, target, arguments)
-    }
-
     fn catalog(&self, kind: &str) -> Result<Vec<Value>, String> {
         match kind {
             "skills" => Ok(SkillIndex::scan(&self.settings.config()?.skills.dir)
@@ -235,26 +240,18 @@ impl App {
                 .iter()
                 .map(|skill| json!({"name":skill.name,"description":skill.description}))
                 .collect()),
-            "mcp" => Ok(mcp::servers(&self.settings.config()?.mcp_servers)?
-                .into_iter()
-                .map(|server| {
-                    let description = if !server.description.is_empty() {
-                        server.description
-                    } else if server.command.is_some() {
-                        "stdio · 未填写说明".into()
-                    } else {
-                        "Streamable HTTP · 未填写说明".into()
-                    };
-                    json!({"name":server.name,"description":description})
-                })
-                .collect()),
+            "mcp" => {
+                let servers = mcp::servers(&self.settings.config()?.mcp_servers)?;
+                mcp::configure(&servers);
+                Ok(mcp::catalog(&servers))
+            }
             _ => Err("目录类型无效".into()),
         }
     }
 
     fn start_voice(&mut self) -> Result<&'static str, String> {
         if self.recording.is_none() {
-            self.recording = Some(Recording::start()?);
+            self.recording = Some(Recording::start(&self.settings.home)?);
         }
         Ok(self.recording.as_ref().unwrap().backend())
     }
@@ -270,6 +267,44 @@ impl App {
         self.restore = false;
         self.recording.take();
     }
+}
+
+/// One local recording/confirmation dialog for both terminal adapters.
+pub(crate) fn record_terminal<R: BufRead, W: Write>(
+    home: &Path,
+    input: &mut R,
+    output: &mut W,
+    interactive: bool,
+) -> Result<Option<String>, String> {
+    let recording = Recording::start(home)?;
+    writeln!(output, "录音中，最多 60 秒。Enter 结束，输入 /cancel 取消")
+        .map_err(|e| e.to_string())?;
+    output.flush().map_err(|e| e.to_string())?;
+    let mut choice = String::new();
+    let eof = input.read_line(&mut choice).map_err(|e| e.to_string())? == 0;
+    let draft = recording.finish(eof || choice.trim() == "/cancel")?;
+    if draft.is_empty() {
+        return Ok(None);
+    }
+    if !interactive {
+        writeln!(output, "语音草稿：{draft}").map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    writeln!(
+        output,
+        "语音草稿：{draft}\nEnter 发送，输入新文字替换，/cancel 取消。"
+    )
+    .map_err(|e| e.to_string())?;
+    output.flush().map_err(|e| e.to_string())?;
+    choice.clear();
+    if input.read_line(&mut choice).map_err(|e| e.to_string())? == 0 || choice.trim() == "/cancel" {
+        return Ok(None);
+    }
+    Ok(Some(if choice.trim().is_empty() {
+        draft
+    } else {
+        choice.trim().into()
+    }))
 }
 
 fn topic(name: &str) -> bool {
@@ -355,6 +390,10 @@ fn send(value: &Value) -> io::Result<()> {
 
 fn handle(app: &mut App, request: Value) -> Result<Option<Value>, String> {
     let result = match required(&request, "type")? {
+        "time" => event(
+            "local_reply",
+            json!({"text":crate::time_context::system_time()?}),
+        ),
         "task_status" => {
             let context =
                 crate::tools::ToolContext::new(app.settings.config()?, app.settings.home.clone())
@@ -443,7 +482,7 @@ fn repl(home: PathBuf) -> Result<(), String> {
     device_model(&config, &app.settings.home)?;
     let terminal = io::stdin().is_terminal();
     println!(
-        "Colibri REPL  /stop  /compact  /new  /voice  /set KEY VALUE  /mcp SERVER OP [NAME] [JSON]  /quit"
+        "Colibri REPL  /help  /stop  /compact  /new  /voice [status|install|uninstall|record]  /set KEY VALUE  /mcp [tools|reconnect SERVER]  /quit"
     );
     let stdin = io::stdin();
     let mut line = String::new();
@@ -455,49 +494,33 @@ fn repl(home: PathBuf) -> Result<(), String> {
             break;
         }
         let command = line.trim();
-        if command == "/quit" {
+        if matches!(
+            crate::slash::parse(command),
+            Some(crate::slash::Command::Quit)
+        ) {
             break;
         }
         let result = (|| -> Result<(), String> {
             if command == "/new" {
                 app.new_conversation();
-            } else if command == "/voice" {
-                app.start_voice()?;
-                println!("录音中，最多 60 秒。Enter 结束，输入 /cancel 取消");
-                let mut choice = String::new();
-                let eof = stdin.read_line(&mut choice).map_err(|e| e.to_string())? == 0;
-                let draft = app.finish_voice(eof || choice.trim() == "/cancel")?;
-                if !draft.is_empty() && terminal {
-                    println!("语音草稿：{draft}\nEnter 发送，输入新文字替换，/cancel 取消。");
-                    choice.clear();
-                    let eof = stdin.read_line(&mut choice).map_err(|e| e.to_string())? == 0;
-                    if !eof && choice.trim() != "/cancel" {
-                        let value = if choice.trim().is_empty() {
-                            &draft
-                        } else {
-                            choice.trim()
-                        };
-                        println!("{}", app.ask(value)?);
-                    }
-                } else if !draft.is_empty() {
-                    println!("{draft}");
+            } else if matches!(
+                crate::slash::parse(command),
+                Some(crate::slash::Command::Voice(crate::slash::Voice::Record))
+            ) {
+                if let Some(text) = record_terminal(
+                    &app.settings.home,
+                    &mut io::stdin().lock(),
+                    &mut io::stdout(),
+                    terminal,
+                )? {
+                    println!("{}", app.ask(&text)?);
                 }
-            } else if let Some(args) = command.strip_prefix("/set ") {
-                let (key, value) = args.split_once(' ').ok_or("用法：/set KEY VALUE")?;
-                app.settings.save(key, value)?;
+            } else if let Some(crate::slash::Command::Set(args)) = crate::slash::parse(command) {
+                let (key, value) = args
+                    .split_once(char::is_whitespace)
+                    .ok_or("用法：/set KEY VALUE")?;
+                app.settings.save(key, value.trim_start())?;
                 app.reload()?;
-            } else if let Some(args) = command.strip_prefix("/mcp ") {
-                let mut parts = args.trim().splitn(4, char::is_whitespace);
-                let server = parts.next().unwrap_or_default();
-                let operation = parts.next().ok_or("用法：/mcp SERVER OP [NAME] [JSON]")?;
-                let name = parts.next().unwrap_or_default();
-                let arguments = parts
-                    .next()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(|_| "MCP 参数必须是 JSON")?
-                    .unwrap_or(json!({}));
-                println!("{}", app.mcp(server, operation, name, arguments)?);
             } else if !command.is_empty() {
                 println!("{}", app.ask(command)?);
             }
@@ -570,12 +593,10 @@ pub fn run() -> Result<(), String> {
             std::process::exit(crate::cli::run(args.collect()));
         }
         let home = colibri_home();
-        let legacy = expand_user_path("~/.local/share/colibri-cardputer");
-        settings::migrate(&legacy, &home).map_err(|e| e.to_string())?;
         Settings { home }.initialize()?;
         std::process::exit(crate::cli::run(args.collect()));
     }
-    let mut explicit = env::var_os("COLIBRI_CARDPUTER_HOME").map(PathBuf::from);
+    let mut explicit: Option<PathBuf> = None;
     let mut terminal = false;
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -587,10 +608,7 @@ pub fn run() -> Result<(), String> {
     let home = explicit.clone().map_or_else(colibri_home, |path| {
         expand_user_path(&path.to_string_lossy())
     });
-    if explicit.is_none() {
-        let legacy = expand_user_path("~/.local/share/colibri-cardputer");
-        settings::migrate(&legacy, &home).map_err(|e| e.to_string())?;
-    }
+
     Settings { home: home.clone() }.initialize()?;
     if terminal {
         repl(home)

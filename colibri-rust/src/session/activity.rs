@@ -1,6 +1,9 @@
 //! Stable execution stages shared by adapters and saved stop conclusions.
 pub(crate) fn for_tool(name: &str) -> &'static str {
     match name {
+        "config.describe" => "reading_config",
+        "config.validate" => "validating_config",
+        "config.check" => "checking_mcp",
         "shell.run" => "running_command",
         "shell.poll" => "waiting_command",
         "shell.cancel" => "stopping_command",
@@ -22,6 +25,9 @@ pub(crate) fn for_tool(name: &str) -> &'static str {
 
 pub(crate) fn label(stage: &str) -> &str {
     match stage {
+        "reading_config" => "读取配置",
+        "validating_config" => "校验配置",
+        "checking_mcp" => "检查 MCP",
         "thinking" => "思考中",
         "compacting" => "压缩上下文",
         "running_command" => "执行命令",

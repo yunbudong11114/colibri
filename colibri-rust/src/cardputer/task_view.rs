@@ -1,7 +1,7 @@
 //! Small-screen labels and progress formatting live only in the device adapter.
 
 pub(super) fn render(c: &crate::tools::ToolContext) -> String {
-    let mut out = match crate::tasks::read(c) {
+    let plan = match crate::tasks::read(c) {
         Ok(Some(t)) => {
             let done = t
                 .steps
@@ -45,12 +45,20 @@ pub(super) fn render(c: &crate::tools::ToolContext) -> String {
         Ok(None) => "当前没有记录的任务。\n".into(),
         Err(e) => format!("任务状态读取失败：{e}\n"),
     };
-    for j in crate::jobs::list(c) {
+    let mut out = format!("任务计划\n{plan}\n后台命令\n");
+    let jobs = crate::jobs::list(c);
+    if jobs.is_empty() {
+        out += "暂无后台命令\n";
+    }
+    for job in jobs {
         out += &format!(
-            "\n命令 {}：{}\n",
-            &j.job_id[..j.job_id.len().min(8)],
-            status(&j.status)
+            "\n{} · {}\n",
+            job.display_description(),
+            status(&job.status)
         );
+        if let Some(code) = job.exit_code {
+            out += &format!("退出码：{code}\n");
+        }
     }
     out
 }

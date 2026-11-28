@@ -29,9 +29,27 @@ pub fn format_steering_ack(skipped: usize, steering_text: &str) -> String {
     format!("{line1}\n改：{preview}")
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StopReason {
+    #[default]
+    UserCommand,
+    AppExit,
+    ServiceShutdown,
+}
+impl StopReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UserCommand => "user_command",
+            Self::AppExit => "app_exit",
+            Self::ServiceShutdown => "service_shutdown",
+        }
+    }
+}
+
 pub struct SteeringState {
     queue: Mutex<VecDeque<String>>,
     turn_active: AtomicBool,
+    stop_reason: Mutex<StopReason>,
     cancellation: Mutex<crate::cancellation::Cancellation>,
 }
 
@@ -40,6 +58,7 @@ impl SteeringState {
         Self {
             queue: Mutex::new(VecDeque::new()),
             turn_active: AtomicBool::new(false),
+            stop_reason: Default::default(),
             cancellation: Default::default(),
         }
     }
@@ -48,6 +67,9 @@ impl SteeringState {
         let cleaned = text.trim();
         if cleaned == "/stop" {
             return self.stop();
+        }
+        if crate::slash::parse(cleaned).is_some() {
+            return false;
         }
         if cleaned.is_empty() || !self.is_turn_active() {
             return false;
@@ -63,8 +85,17 @@ impl SteeringState {
     }
 
     pub fn stop(&self) -> bool {
+        self.stop_with_reason(StopReason::UserCommand)
+    }
+
+    pub fn stop_reason(&self) -> StopReason {
+        *self.stop_reason.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn stop_with_reason(&self, reason: StopReason) -> bool {
         let token = self.cancellation.lock().unwrap_or_else(|e| e.into_inner());
         let active = self.is_turn_active();
+        *self.stop_reason.lock().unwrap_or_else(|e| e.into_inner()) = reason;
         token.cancel();
         active
     }
@@ -121,6 +152,10 @@ impl SteerHandle {
 
     pub fn stop(&self) -> bool {
         self.inner.stop()
+    }
+
+    pub fn stop_with_reason(&self, reason: StopReason) -> bool {
+        self.inner.stop_with_reason(reason)
     }
 
     pub fn is_turn_active(&self) -> bool {

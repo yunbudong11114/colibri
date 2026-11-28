@@ -1,5 +1,4 @@
 use crate::process_output::{run_bounded_command, CommandRunError};
-use serde_json::Value;
 use std::env;
 use std::fs::{self, File};
 use std::io::Read;
@@ -22,13 +21,11 @@ const NCNN: [&str; 7] = [
     "joiner.ncnn.param",
     "joiner.ncnn.bin",
 ];
-const ONNX: [&str; 3] = ["sherpa-onnx", "model.int8.onnx", "tokens.txt"];
 const SAMPLE_RATE: u32 = 16000;
 const MAX_FRAMES: usize = 60 * SAMPLE_RATE as usize;
 
 enum Backend {
-    Ncnn(PathBuf),
-    Onnx(PathBuf),
+    Ncnn(PathBuf, PathBuf),
     #[cfg(feature = "api-speech")]
     Online {
         url: String,
@@ -38,29 +35,24 @@ enum Backend {
 }
 
 impl Backend {
-    fn select() -> Result<Self, String> {
-        // Shipping builds never inspect online credentials or fall back to a remote API.
-        let directory = env::var_os("COLIBRI_OFFLINE_SPEECH")
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(|p| p.join("offline-speech")))
-            })
-            .unwrap_or_default();
+    fn select(home: &Path) -> Result<Self, String> {
+        if crate::voice_assets::engine_directory().is_none() {
+            return Err("当前平台尚未提供兼容的离线语音引擎，无法启动录音。".into());
+        }
+        let directory = crate::voice_assets::installed_directory(home).ok_or(
+            "离线语音尚未安装。输入 /voice install 安装（约 50.6 MiB），安装后可完全离线使用。",
+        )?;
         Self::offline(directory)
     }
 
     fn offline(directory: PathBuf) -> Result<Self, String> {
-        if directory.join("sherpa-ncnn").is_file()
-            && NCNN.iter().all(|f| directory.join(f).is_file())
-        {
-            return Ok(Self::Ncnn(directory));
+        if NCNN.iter().all(|f| directory.join(f).is_file()) {
+            let engine = crate::voice_assets::engine_directory()
+                .ok_or("未找到离线语音引擎，请重新安装 Colibri。")?
+                .join("sherpa-ncnn");
+            return Ok(Self::Ncnn(directory, engine));
         }
-        if ONNX.iter().all(|f| directory.join(f).is_file()) {
-            return Ok(Self::Onnx(directory));
-        }
-        Err("离线语音模型未安装，请安装包含语音模型的 Colibri 包。".into())
+        Err("离线语音模型未安装或不完整，请使用 /voice install 安装。".into())
     }
 
     fn label(&self) -> &'static str {
@@ -72,28 +64,16 @@ impl Backend {
     }
 
     fn transcribe(&self, recording: &Path) -> Result<String, String> {
-        let (root, mut command, ncnn) = match self {
+        let (root, mut command) = match self {
             #[cfg(feature = "api-speech")]
             Self::Online { url, key, model } => return api::transcribe(url, key, model, recording),
-            Self::Ncnn(root) => {
-                let mut command = Command::new(root.join("sherpa-ncnn"));
+            Self::Ncnn(root, engine) => {
+                let mut command = Command::new(engine);
                 command
                     .args(NCNN.iter().map(|name| root.join(name)))
                     .arg(recording)
                     .arg("2");
-                (root, command, true)
-            }
-            Self::Onnx(root) => {
-                let mut command = Command::new(root.join("sherpa-onnx"));
-                command
-                    .args(["--num-threads=1", "--enable-endpoint=false"])
-                    .arg(format!(
-                        "--zipformer2-ctc-model={}",
-                        root.join("model.int8.onnx").display()
-                    ))
-                    .arg(format!("--tokens={}", root.join("tokens.txt").display()))
-                    .arg(recording);
-                (root, command, false)
+                (engine.parent().unwrap_or(root.as_path()), command)
             }
         };
         command
@@ -111,14 +91,8 @@ impl Backend {
             return Err("离线语音引擎运行失败，请检查模型和可用内存。".into());
         }
         for line in output.text.lines().rev() {
-            if ncnn {
-                if let Some(value) = line.strip_prefix("text:") {
-                    return Ok(normalize_nas(value.trim()));
-                }
-            } else if let Ok(value) = serde_json::from_str::<Value>(line.trim()) {
-                if let Some(text) = value["text"].as_str() {
-                    return Ok(text.trim().into());
-                }
+            if let Some(value) = line.strip_prefix("text:") {
+                return Ok(normalize_nas(value.trim()));
             }
         }
         Err("离线语音引擎没有返回识别结果。".into())
@@ -162,11 +136,13 @@ pub struct Recording {
     child: Child,
     scratch: Scratch,
     backend: Backend,
+    _model_lease: File,
 }
 
 impl Recording {
-    pub fn start() -> Result<Self, String> {
-        let backend = Backend::select()?;
+    pub fn start(home: &Path) -> Result<Self, String> {
+        let model_lease = crate::voice_assets::lease(home, false)?;
+        let backend = Backend::select(home)?;
         let scratch = Scratch::new(&env::temp_dir())
             .or_else(|_| Scratch::new(Path::new("/tmp")))
             .map_err(|_| "无法创建录音临时目录")?;
@@ -236,6 +212,7 @@ impl Recording {
             child,
             scratch,
             backend,
+            _model_lease: model_lease,
         };
         if pulse {
             let limit = Instant::now() + Duration::from_secs(5);

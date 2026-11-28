@@ -221,10 +221,11 @@ fn startup_returns_visible_history_without_model_connection() {
 }
 
 #[test]
-fn stdio_discovery_call_and_resource() {
+fn stdio_discovery_call_and_tool_listing() {
     let fixture = Fixture::new();
     let path = fixture.0.join("server.sh");
     fs::write(&path,r#"#!/bin/sh
+printf '%s\n' "$$" >> "$1"
 while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
     [ -n "$id" ] || continue
@@ -233,30 +234,44 @@ while IFS= read -r line; do
         *'"tools/list"'*'"next"'*) result='{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}' ;;
         *'"tools/list"'*) result='{"tools":[],"nextCursor":"next"}' ;;
         *'"tools/call"'*) result='{"content":[{"type":"text","text":"MCP fixture"}]}' ;;
-        *'"resources/read"'*) result='{"contents":[{"uri":"fixture://cardputer","text":"资源"}]}' ;;
         *) exit 2 ;;
     esac
     printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
 "#).unwrap();
-    let settings = json!({"model.provider":"fake","memory.enabled":false,"mcp.servers":[{"name":"fixture","command":"sh","args":[path]}]});
-    fs::write(fixture.0.join("settings.json"), settings.to_string()).unwrap();
+    fs::write(
+        fixture.0.join("mcp.json"),
+        json!({"mcpServers":{"fixture":{"command":"sh","args":[path,fixture.0.join("starts")]}}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("config.toml"),
+        "[model]\nprovider='fake'\n[memory]\nenabled=false\n",
+    )
+    .unwrap();
     let rows = pipe(
         &fixture.0,
         &[
-            json!({"type":"submit","text":"tool:mcp.fixture.echo {\"text\":\"Hello\"}"}),
+            json!({"type":"submit","text":"/mcp tools fixture"}),
+            json!({"type":"submit","text":"/mcp"}),
+            json!({"type":"submit","text":"tool:mcp.call {\"server\":\"fixture\",\"tool\":\"echo\",\"arguments\":{\"text\":\"Hello\"}}"}),
             json!({"type":"quit"}),
         ],
     );
     assert!(rows.iter().any(|row| row["text"]
         .as_str()
         .is_some_and(|text| text.contains("MCP fixture"))));
-    let output = worker(
-        &fixture.0,
-        &["--repl"],
-        "/mcp fixture read_resource fixture://cardputer\n/quit\n",
+    assert_eq!(
+        fs::read_to_string(fixture.0.join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
     );
-    assert!(output.contains("资源"));
+    assert!(rows.iter().any(|row| row["type"] == "local_reply"));
+    let output = worker(&fixture.0, &["--repl"], "/mcp tools fixture\n/quit\n");
+    assert!(output.contains("mcp.fixture.echo"));
 }
 
 #[test]
@@ -304,14 +319,14 @@ fn streamable_http_negotiates_session_and_reads_sse() {
                     ("202 Accepted", "application/json", "", String::new())
                 }
                 2 => {
-                    assert_eq!(body["method"], "tools/call");
+                    assert_eq!(body["method"], "tools/list");
                     (
                         "200 OK",
                         "text/event-stream",
                         "",
                         format!(
                             "event: message\ndata: {}\n\n",
-                            json!({"jsonrpc":"2.0","id":body["id"],"result":{"content":[{"type":"text","text":"SSE verified"}]}})
+                            json!({"jsonrpc":"2.0","id":body["id"],"result":{"tools":[{"name":"example","description":"SSE verified","inputSchema":{"type":"object"}}]}})
                         ),
                     )
                 }
@@ -324,12 +339,9 @@ fn streamable_http_negotiates_session_and_reads_sse() {
             write!(connection,"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{output}",output.len()).unwrap();
         }
     });
-    fs::write(fixture.0.join("settings.json"),json!({"model.provider":"fake","mcp.servers":[{"name":"fixture","url":format!("http://{address}/mcp"),"token":"fixture-key"}]}).to_string()).unwrap();
-    let output = worker(
-        &fixture.0,
-        &["--repl"],
-        "/mcp fixture call_tool example {}\n/quit\n",
-    );
+    fs::write(fixture.0.join("config.toml"), "[model]\nprovider='fake'\n").unwrap();
+    fs::write(fixture.0.join("mcp.json"),json!({"mcpServers":{"fixture":{"url":format!("http://{address}/mcp"),"headers":{"Authorization":"Bearer fixture-key"}}}}).to_string()).unwrap();
+    let output = worker(&fixture.0, &["--repl"], "/mcp tools fixture\n/quit\n");
     assert!(output.contains("SSE verified"), "{output}");
     server.join().unwrap();
 }
@@ -363,7 +375,7 @@ fn clear_chat_hides_old_turns_across_restarts_without_editing_the_transcript() {
 }
 
 #[test]
-fn menu_migrates_to_the_native_config_and_retains_comments_and_gateway_settings() {
+fn menu_ignores_old_settings_and_retains_native_config() {
     let fixture = Fixture::new();
     let path = fixture.0.join("config.toml");
     let original = "# existing comment\n[model]\nprovider = 'fake'\nmodel = 'previous-cli-model' # keep this\ntimeout_seconds = 22\n[channels.weixin]\nenabled = true\nallow_from = ['owner']\n";
@@ -376,7 +388,7 @@ fn menu_migrates_to_the_native_config_and_retains_comments_and_gateway_settings(
     let rows = pipe(&fixture.0, &[json!({"type":"settings"})]);
     assert_eq!(rows[0]["type"], "settings");
     let shared = colibri_rust::config::AgentConfig::load(Some(&path)).unwrap();
-    assert_eq!(shared.model.model, "current-menu-model");
+    assert_eq!(shared.model.model, "previous-cli-model");
     assert_eq!(shared.model.timeout_seconds, 22);
     assert!(!rows[0]["fields"]
         .as_array()
@@ -386,16 +398,21 @@ fn menu_migrates_to_the_native_config_and_retains_comments_and_gateway_settings(
             .as_str()
             .unwrap_or_default()
             .starts_with("speech.")));
-    assert_eq!(shared.session.transcript_retention_days, 14);
+    assert_eq!(
+        shared.session.transcript_retention_days,
+        colibri_rust::config::AgentConfig::default()
+            .session
+            .transcript_retention_days
+    );
     assert!(shared.channels_weixin.enabled);
     assert_eq!(shared.channels_weixin.allow_from, ["owner"]);
     let updated = fs::read_to_string(&path).unwrap();
     assert!(updated.contains("# existing comment") && updated.contains("# keep this"));
-    assert!(!fixture.0.join("settings.json").exists());
-    assert_eq!(
-        fs::read_to_string(fixture.0.join("config.toml.pre-cardputer-unification")).unwrap(),
-        original
-    );
+    assert!(fixture.0.join("settings.json").exists());
+    assert!(!fixture
+        .0
+        .join("config.toml.pre-cardputer-unification")
+        .exists());
     let rows = pipe(
         &fixture.0,
         &[
@@ -412,7 +429,7 @@ fn menu_migrates_to_the_native_config_and_retains_comments_and_gateway_settings(
         "next-model"
     );
     assert_eq!(
-        fs::read_to_string(fixture.0.join("settings.json.legacy")).unwrap(),
+        fs::read_to_string(fixture.0.join("settings.json")).unwrap(),
         legacy.to_string()
     );
 }
@@ -527,6 +544,11 @@ fn unreleased_speech_settings_are_hidden_and_cannot_be_saved() {
     let fixture = Fixture::new();
     let original = "[model]\nprovider='fake'\n[speech]\nbackend='online'\nbase_url='https://example.invalid/v1'\napi_key='private-test-token'\n";
     fs::write(fixture.0.join("config.toml"), original).unwrap();
+    let error =
+        colibri_rust::config::AgentConfig::load(Some(&fixture.0.join("config.toml"))).unwrap_err();
+    assert!(error.contains("speech"));
+    assert!(!error.contains("private-test-token"));
+    fs::write(fixture.0.join("config.toml"), "[model]\nprovider='fake'\n").unwrap();
     let mut requests = vec![json!({"type":"settings"})];
     for key in [
         "speech.backend",
@@ -545,8 +567,8 @@ fn unreleased_speech_settings_are_hidden_and_cannot_be_saved() {
         assert_eq!(response["type"], "error");
     }
     let stored = fs::read_to_string(fixture.0.join("config.toml")).unwrap();
-    assert!(stored.contains("backend='online'") || stored.contains("backend = 'online'"));
-    assert!(stored.contains("private-test-token"));
+    assert!(!stored.contains("speech"));
+    assert!(!stored.contains("private-test-token"));
 }
 
 #[test]
@@ -911,4 +933,68 @@ fn history_page_protocol_preserves_request_id_and_clear_boundary() {
     );
     let page = rows.iter().find(|r| r["type"] == "history_page").unwrap();
     assert_eq!(page["total"], 0);
+}
+
+#[test]
+fn mcp_commands_do_not_require_a_model_or_create_chat_history() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("config.toml"), "[memory]\nenabled=false\n").unwrap();
+    let rows = pipe(
+        &fixture.0,
+        &[
+            json!({"type":"submit","text":"/mcp"}),
+            json!({"type":"submit","text":"/mcp tools missing"}),
+            json!({"type":"quit"}),
+        ],
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["type"] == "local_reply")
+            .count(),
+        2
+    );
+    assert!(!fixture.0.join("transcripts").exists());
+}
+
+#[test]
+fn voice_uses_only_managed_models_and_never_reuses_engine_payload_models() {
+    let fixture = Fixture::new();
+    let home = fixture.0.join("home");
+    let engine = fixture.0.join("engine");
+    fs::create_dir_all(&engine).unwrap();
+    fs::write(engine.join("sherpa-ncnn"), b"test engine").unwrap();
+    let manifest: Value = serde_json::from_str(include_str!("../assets/voice-model.json")).unwrap();
+    let create_models = |root: &Path| {
+        fs::create_dir_all(root).unwrap();
+        for item in manifest["files"].as_array().unwrap() {
+            fs::File::create(root.join(item["name"].as_str().unwrap()))
+                .unwrap()
+                .set_len(item["bytes"].as_u64().unwrap())
+                .unwrap();
+        }
+    };
+    create_models(&engine);
+    let run_voice = |action: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_colibri"))
+            .env("COLIBRI_HOME", &home)
+            .env("COLIBRI_OFFLINE_SPEECH", &engine)
+            .args(["voice", action])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(run_voice("status").contains("尚未安装"));
+    let managed = home.join("voice/model-v1");
+    create_models(&managed);
+    assert!(run_voice("status").contains("已就绪"));
+    run_voice("uninstall");
+    assert!(!managed.exists());
+    assert!(!home.join("voice/disabled").exists());
+    assert!(engine.join("encoder.ncnn.bin").exists());
+    assert!(run_voice("status").contains("尚未安装"));
 }

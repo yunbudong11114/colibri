@@ -9,6 +9,8 @@ pub mod config;
 #[cfg(unix)]
 mod config_io;
 #[cfg(unix)]
+mod config_tools;
+#[cfg(unix)]
 mod configure;
 pub mod console;
 pub mod context;
@@ -31,6 +33,7 @@ mod secrets;
 pub mod session;
 pub mod session_history;
 pub mod skills;
+pub mod slash;
 pub mod steering;
 pub mod terminal_qr;
 pub mod time_context;
@@ -54,3 +57,6 @@ mod tool_verification;
 mod memory_tools;
 
 mod hardware_tools;
+
+#[cfg(unix)]
+pub mod voice_assets;

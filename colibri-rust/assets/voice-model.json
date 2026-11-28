@@ -1,0 +1,47 @@
+{
+  "revision": "5fb2fb06fe78a776dbda78226c42d435359064f7",
+  "files": [
+    {
+      "name": "tokens.txt",
+      "remote": "tokens.txt",
+      "bytes": 56317,
+      "sha256": "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3"
+    },
+    {
+      "name": "encoder.ncnn.param",
+      "remote": "encoder_jit_trace-pnnx.ncnn.param",
+      "bytes": 111810,
+      "sha256": "8025162b7d5042a4b06f3794fcd6bda7533eec65ce50533df7d8b0d91ff70887"
+    },
+    {
+      "name": "encoder.ncnn.bin",
+      "remote": "encoder_jit_trace-pnnx.ncnn.bin",
+      "bytes": 39222748,
+      "sha256": "0d3678d99dbb821d127511552c5c8451319a24469c5e5fbd9da1f7084254240f"
+    },
+    {
+      "name": "decoder.ncnn.param",
+      "remote": "decoder_jit_trace-pnnx.ncnn.param",
+      "bytes": 439,
+      "sha256": "cb88f5894978fd3e85369d2f8ea55621809fceb2b5158243fb0cd025eb4f1aaf"
+    },
+    {
+      "name": "decoder.ncnn.bin",
+      "remote": "decoder_jit_trace-pnnx.ncnn.bin",
+      "bytes": 6412296,
+      "sha256": "4d1bb6ff7176907da2d19f451ba5ac13d72b56c675c8c41abd6e2f35e99bd435"
+    },
+    {
+      "name": "joiner.ncnn.param",
+      "remote": "joiner_jit_trace-pnnx.ncnn.param",
+      "bytes": 490,
+      "sha256": "75f733e68e479904181fdcf48a6a717b2b0fecbd364413e73bd44f25828922ce"
+    },
+    {
+      "name": "joiner.ncnn.bin",
+      "remote": "joiner_jit_trace-pnnx.ncnn.bin",
+      "bytes": 7219652,
+      "sha256": "2ee60ac939e61494ef3cacf2768e0d786ed7461e636664f078dd6829877b6377"
+    }
+  ]
+}

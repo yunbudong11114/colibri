@@ -16,7 +16,7 @@ App、REPL、gateway 启动时共用 Rust memory 初始化：开启记忆后，�
 在 Cardputer Zero 的 Debian 13（ARM64）上安装 release 包：
 
 ```sh
-sudo apt install ./Colibri_1.0.2_m5stack1_arm64.deb
+sudo apt install ./Colibri_1.1.11_m5stack1_arm64.deb
 ```
 
 从 APPLaunch 打开 **Colibri**。首次使用进入 **Esc → 设置 → 配置 → 模型**，选择「服务商预设」或「自定义连接」。预设包含 OpenAI、DeepSeek、OpenRouter 和 Ollama。表单集中填写 Base URL、API Key 和模型 ID，选「保存连接」才生效。自定义支持兼容 Chat Completions 的服务，无鉴权的本地服务可以留空 API Key。Ollama 跑在另一台机器时，把 Base URL 换成设备可达的地址。REPL 可用 `/set model.provider fake` 做离线输入检查。
@@ -37,7 +37,7 @@ sudo apt install ./Colibri_1.0.2_m5stack1_arm64.deb
 
 当前发行仅提供离线语音，使用 Sherpa-NCNN 小型中英双语 Zipformer，无需网络或密钥。API 转写入口及配置暂不释出，旧的语音服务配置不会触发在线回退。模型缺失时会明确提示。转写时输入框显示三个依次跳动的圆点，中英混说与字母缩写可能需要在草稿里修正。
 
-**终端 REPL**使用 `colibri --repl`。支持 `/new`、`/voice`、`/set KEY VALUE`、`/mcp` 和 `/quit`。图形界面的聊天和记忆编辑支持离线连续全拼，例如输入 `nihao` 后选「你好」，终端由终端输入法提供中文输入。
+**终端 REPL**使用 `colibri --repl`。支持 `/new`、`/voice`（状态）、`/voice record`（录音）、`/set KEY VALUE`、`/mcp` 和 `/quit`。图形界面的聊天和配置编辑支持离线连续全拼，例如输入 `nihao` 后选「你好」，终端由终端输入法提供中文输入。
 
 ## 自动熄屏
 
@@ -59,20 +59,28 @@ sudo apt install ./Colibri_1.0.2_m5stack1_arm64.deb
 
 ## 配置和 MCP
 
-默认数据目录为 `~/.colibri/`，与原版共用 `COLIBRI_HOME`。设备设置存放在仅当前用户可读写的 `config.toml`，历史与 CLI、REPL、gateway 共用 `transcripts/YYYY-MM-DD.jsonl`，按北京时间跨天轮转，不再生成 App 专属时间戳文件。旧日志仍可恢复；`/clear` 仅隐藏此前消息。首次启动会复制旧设备目录中的设置和历史，保留原文件与目标目录内已有文件。设备专用覆盖项 `COLIBRI_CARDPUTER_HOME` 仍可用。技能目录为数据根目录下的 `skills/`，技能声明的命令直接执行。历史策略支持保存开关、启动恢复、保留天数和目录容量，天数或容量设为 `0` 表示关闭该项限制。
+默认数据目录为 `~/.colibri/`，与原版共用 `COLIBRI_HOME`。设备设置存放在仅当前用户可读写的 `config.toml`，历史与 CLI、REPL、gateway 共用 `transcripts/YYYY-MM-DD.jsonl`，按北京时间跨天轮转，不再生成 App 专属时间戳文件。旧日志仍可恢复；`/clear` 仅隐藏此前消息。不再迁移旧设备目录或 settings.json；需要覆盖目录时使用 `COLIBRI_HOME` 或 worker 的 `--home`。技能目录为数据根目录下的 `skills/`，技能声明的命令直接执行。历史策略支持保存开关、启动恢复、保留天数和目录容量，天数或容量设为 `0` 表示关闭该项限制。
 
 网络搜索通过独立安装的本地技能提供。
 
-MCP 服务器列表默认写在 `~/.colibri/mcp.json`。可在 `config.toml` 用 `[mcp]` 下的 `config_path` 指定其他文件，相对路径以主配置所在目录为基准。旧的 `[[mcp.servers]]` 首次读取时自动迁移。独立文件包含鉴权信息时应使用 `chmod 600`。
+MCP 配置默认写在 `~/.colibri/mcp.json`，只接受 `mcpServers` 对象格式。可在 `config.toml` 用 `[mcp]` 下的 `config_path` 指定其他文件，相对路径以主配置所在目录为基准。旧数组、内嵌 `mcp.servers` 和旧 `token` 字段不再读取或迁移；遇到这些输入明确报错，不自动重写用户文件。凭据文件应使用 `chmod 600`。
 
 ```json
-[
-  {"name":"catalog","url":"https://mcp.example.org/mcp","token":"TOKEN"},
-  {"name":"local","command":"/absolute/path/server","args":[],"env":{}}
-]
+{
+  "mcpServers": {
+    "catalog": {"url":"https://mcp.example.org/mcp","headers":{"Authorization":"Bearer YOUR_TOKEN"}},
+    "local": {"command":"/absolute/path/server","args":[],"env":{}}
+  }
+}
 ```
 
-App 的 **设置 → 插件 → MCP** 可查看服务，REPL 可用 `/mcp catalog list_tools` 验证连接。MCP 配置修改后，在下一轮对话加载。
+服务项支持 `description`、`url`、`headers`、`command`、`args`、`env` 和可选 `type`（`http` / `streamable-http` / `streamable_http` / `stdio`）。不支持 OAuth、旧 SSE 传输或变量占位符展开。服务名由对象键指定，最多 8 个；文件最多 1 MiB。`headers` 不允许覆盖客户端管理的 MCP/传输头。
+
+Agent 可用固定工具 `config.describe(section="mcp")` 查询实际路径及说明，`config.validate` 校验候选文档或已保存文件，`config.check(section="mcp",server="catalog")` 重新读取文件并检查连接和工具列表。文件编辑使用现有工具，优先局部 patch 以保留其他服务和凭据；对当前 MCP 配置的写入会先校验再原子保存。具体路径和凭据不进入工具定义，不随用户配置改变顶层工具前缀。
+
+App 的 **设置 → 插件 → MCP** 可查看服务及连接状态。App、REPL、微信统一支持 `/mcp` 查看列表、`/mcp tools 服务名` 查看工具、`/mcp reconnect 服务名` 重新连接并刷新工具。只保留上述三种 MCP 用户命令；旧的 list_tools/list_resources/list_prompts/call_tool/read_resource/get_prompt 命令不再支持，实际工具调用交给 Agent 的 mcp.search/call。命令由 Rust 核心本地处理，不调用模型、不写入模型上下文。
+
+每个 Colibri 进程各自管理 MCP，同进程多个会话复用连接；App、REPL、gateway 之间不共享本地子进程。首次普通对话发现工具，之后复用；空闲 120 秒释放连接，工具目录保留。发现失败在后续对话中按 5–60 秒退避重试，工具调用失败不会自动重放。修改配置后下一轮加载，只释放变更或移除的服务。最多 8 个服务。模型始终只接收固定的 `mcp.search` 和 `mcp.call` 两个 MCP 入口：前者按需返回工具名称、说明与参数 schema，后者校验参数后转发调用。目录变化不会增删顶层工具定义；具体搜索结果仍受历史压缩和结果归档管理。
 
 ## 构建
 
@@ -111,10 +119,30 @@ Debian 13 ARM64 构建使用 Rust/Cargo、CMake、Ninja、C++ 编译器和 FreeT
 
 ## 设置与首次模型配置
 
-首页 Esc 打开“设置”，一级顺序为任务进度、记忆、配置、帮助、插件、退出 Colibri。配置包含模型、图片理解、搜索、历史与上下文、长期记忆和 MCP 配置。帮助包含快捷键、斜杠命令两个只读文本页。应用只保留深色风格，不提供主题切换。
+首页 Esc 打开“设置”，一级顺序为任务进度、记忆、配置、帮助、插件、退出 Colibri。配置包含模型、图片理解、历史与上下文和长期记忆；MCP 使用独立配置文件。帮助包含快捷键、斜杠命令两个只读文本页。应用只保留深色风格，不提供主题切换。
 
 模型未配置或字段不完整时，各入口统一提示“未配置 AI 模型”。App 可按 Enter 进入模型配置，或走“设置 → 配置 → 模型”。终端运行 `colibri configure`，按步骤选择服务、填写 API 地址、模型 ID 和密钥；可用 `colibri --config PATH configure` 指定文件。密钥不回显，确认后才保存；输入 `:cancel`、EOF 或拒绝保存不会改变配置。切换端点不会携带原密钥。向导只检查配置格式，不发联网认证请求。REPL 和 gateway 的提示均给出配置命令，gateway 在启动子进程前预检，后台不会等待配置输入。
 
 未显式指定模型的用户配置不再回落到模拟模型；只有明确设置 `model.provider="fake"` 才使用模拟模型。
 
 无输入框或底部提示栏的设置、配置、帮助和插件页面统一使用完整正文高度；聊天、编辑和实际显示提示的表单才预留底部区域。插件分类统一显示为 MCP、技能。
+
+## 离线语音模型
+
+主安装包包含识别引擎，模型按需下载，不要求配置 AI 模型。
+在聊天框发送 /voice install 安装，/voice status 查看，/voice uninstall 删除个人模型。
+CLI 对应 colibri voice install、colibri voice status、colibri voice uninstall。
+安装中 App 用 /stop 取消，退出 App 也会取消，草稿和菜单可继续使用。
+首次下载约50.6 MiB，需要至少67 MiB可用空间，下载文件逐项校验后才启用。
+个人模型仅从 ~/.colibri/voice/model-v1 读取。主包仅包含 NCNN 引擎，不包含模型权重。
+没有旧包迁移、旧目录识别或模型复用回退；旧模型文件不会自动读取或删除。
+用户通过 /voice install 安装模型，/voice uninstall 仅删除个人模型。
+当前发布包的识别引擎仅适用于 Linux ARM64。
+
+## 斜杠命令与录音
+
+`/help` 在 App、微信和 REPL 返回命令说明，不调用模型、不写聊天日志或模型上下文。Rust 核心统一识别斜杠命令，未知命令和参数错误在本地提示，不作为普通聊天或 steering 交给模型。运行中 App 的 `/compact` 排队执行，`/time`、MCP 查询和语音管理走本地响应；微信命令回到会话请求队列。终端执行任务时除 `/stop` 外的命令会提示待任务结束重输。
+
+`/voice` 各端均等同 `/voice status`。`/voice record` 在本地 App 或有兼容引擎的 REPL 开始录音，App 与 Fn+空格复用同一流程；录音后先进入草稿，发送后才成为聊天消息。微信不允许远程启动麦克风。没有兼容引擎的平台明确提示不可用，不会因此下载模型。
+
+`/clear` 仅用于 App 清理显示；`/new`、`/set` 仅限掌机终端 REPL；`/quit`、`/exit` 按各终端支持范围退出。其他入口不执行这些终端操作。时间、MCP、语音状态/管理与错误命令的临时回复不恢复为聊天历史；压缩保存实际上下文检查点，停止保存阶段性结论。

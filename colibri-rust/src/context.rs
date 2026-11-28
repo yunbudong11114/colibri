@@ -226,7 +226,7 @@ pub fn estimate_completion_input_tokens(
                 );
         }
     }
-    (byte_count + 3) / 4
+    byte_count.div_ceil(4)
 }
 
 fn tool_names_by_id(messages: &[Message]) -> std::collections::BTreeMap<String, String> {

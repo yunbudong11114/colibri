@@ -30,8 +30,35 @@ pub(crate) struct Job {
     pub bytes: usize,
     pub created: u64,
     pub label: String,
+    #[serde(default)]
+    pub description: String,
     pub error: Option<String>,
 }
+impl Job {
+    pub(crate) fn display_description(&self) -> String {
+        if !self.description.trim().is_empty() {
+            return self.description.clone();
+        }
+        let words = shell_words::split(&self.label)
+            .unwrap_or_else(|_| self.label.split_whitespace().map(str::to_string).collect());
+        for word in words {
+            let command = word.rsplit('/').next().unwrap_or(&word);
+            let caption = match command {
+                "curl" | "wget" => "下载网络内容",
+                "cargo" | "cmake" | "make" | "ninja" => "构建或检查项目",
+                "pytest" => "运行测试",
+                _ => continue,
+            };
+            return caption.into();
+        }
+        "后台命令".into()
+    }
+}
+
+pub(crate) fn is_running(home: &std::path::Path, id: &str) -> bool {
+    store::load(&root(home).join(id)).is_ok_and(|job| job.status == "running")
+}
+
 pub(crate) fn list(c: &ToolContext) -> Vec<Job> {
     collect_jobs(&c.runtime_home).into_iter().take(8).collect()
 }
@@ -91,6 +118,12 @@ pub(crate) fn start(a: &BTreeMap<String, String>, c: &ToolContext) -> ToolResult
             truncated: false,
             bytes: 0,
             created: now(),
+            description: {
+                let mut value = a.get("description").cloned().unwrap_or_default();
+                crate::secrets::redact_tool_output(&c.config, &mut value);
+                crate::memory::truncate(value.split_whitespace().collect::<Vec<_>>().join(" "), 80)
+                    .0
+            },
             label,
             error: None,
         };
@@ -252,7 +285,7 @@ pub(crate) fn poll(a: &BTreeMap<String, String>, c: &ToolContext) -> ToolResult 
         let next = offset + used.min(bytes.len()) as u64;
         let mut text = decoded[..used].to_string();
         crate::secrets::redact_tool_output(&c.config, &mut text);
-        Ok(serde_json::json!({"job_id":j.job_id,"status":j.status,"exit_code":j.exit_code,"output":text,"next_offset":next,"page_has_more":next<saved_bytes && !waiting_for_utf8,"waiting_for_utf8":waiting_for_utf8,"log_bytes":saved_bytes,"output_path":output,"read_error":read_error,"capture_complete":!j.truncated && !tail && j.status!="running" && read_error.is_none(),"log_view":if tail{"tail"}else{"head"},"truncated":j.truncated,"tail_available":j.truncated && dir.join("tail.log").is_file(),"supervisor_pid":j.pid,"error":j.error}).to_string())
+        Ok(serde_json::json!({"description":j.display_description(),"job_id":j.job_id,"status":j.status,"exit_code":j.exit_code,"output":text,"next_offset":next,"page_has_more":next<saved_bytes && !waiting_for_utf8,"waiting_for_utf8":waiting_for_utf8,"log_bytes":saved_bytes,"output_path":output,"read_error":read_error,"capture_complete":!j.truncated && !tail && j.status!="running" && read_error.is_none(),"log_view":if tail{"tail"}else{"head"},"truncated":j.truncated,"tail_available":j.truncated && dir.join("tail.log").is_file(),"supervisor_pid":j.pid,"error":j.error}).to_string())
     })();
     match result {
         Ok(s) => ToolResult::ok(s),

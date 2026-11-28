@@ -643,7 +643,7 @@ fn read_line_until(
             return Err(e);
         }
         let remaining = max_bytes.saturating_add(1).saturating_sub(output.len());
-        let mut buffer = vec![0; remaining.min(1024).max(1)];
+        let mut buffer = vec![0; remaining.clamp(1, 1024)];
         match file.read(&mut buffer) {
             Ok(0) => {
                 let mut e = HardwareError::new(

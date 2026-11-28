@@ -61,8 +61,11 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
         }
         agent
     });
+    let mut voice_install: Option<std::thread::JoinHandle<()>> = None;
+    let mut voice_install_cancel: Option<crate::cancellation::Cancellation> = None;
     let mut transcription = None;
     let mut transcription_cancel: Option<crate::cancellation::Cancellation> = None;
+    let mut mcp_query: Option<std::thread::JoinHandle<()>> = None;
     let mut shutdown = false;
     for line in io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
@@ -98,6 +101,121 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
             }));
             continue;
         }
+        if kind == "submit" {
+            if let Some(command) = crate::slash::parse(request["text"].as_str().unwrap_or("")) {
+                if command == crate::slash::Command::Time || command == crate::slash::Command::Clear
+                {
+                    let request = json!({"type":if command == crate::slash::Command::Time {"time"} else {"clear_chat"}});
+                    match handle(&mut app, request) {
+                        Ok(Some(value)) => {
+                            let _ = send(&value);
+                        }
+                        Err(error) => {
+                            let _ = send(&event("local_reply", json!({"text":error})));
+                        }
+                        _ => (),
+                    }
+                    continue;
+                }
+                if command != crate::slash::Command::Voice(crate::slash::Voice::Record) {
+                    if let Some(text) = crate::slash::chat_notice(&command) {
+                        let _ = send(&event("local_reply", json!({"text":text})));
+                        continue;
+                    }
+                }
+            }
+        }
+        if kind == "submit" && crate::mcp::is_command(request["text"].as_str().unwrap_or("")) {
+            if mcp_query.as_ref().is_some_and(|t| !t.is_finished()) {
+                let _ = send(&event(
+                    "local_reply",
+                    json!({"text":"MCP 查询正在进行，请稍后重试。"}),
+                ));
+                continue;
+            }
+            if let Some(thread) = mcp_query.take() {
+                let _ = thread.join();
+            }
+            let text = request["text"].as_str().unwrap_or("").to_owned();
+            let config = app.settings.config().map(|c| c.mcp_servers);
+            mcp_query = Some(std::thread::spawn(move || {
+                let text = config
+                    .and_then(|config| crate::mcp::command(&config, &text).unwrap())
+                    .unwrap_or_else(|error| error);
+                let _ = send(&event("local_reply", json!({"text":text})));
+            }));
+            continue;
+        }
+        if kind == "voice_asset_cancel" {
+            if let Some(cancel) = &voice_install_cancel {
+                cancel.cancel();
+            }
+            continue;
+        }
+        let voice_action = if kind == "voice_assets" {
+            Some(request["action"].as_str().unwrap_or("status"))
+        } else if kind == "submit" {
+            crate::voice_assets::command(request["text"].as_str().unwrap_or(""))
+        } else {
+            None
+        };
+        if let Some(action) = voice_action {
+            let running = voice_install
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished());
+            if running && action != "status" {
+                let _ = send(&event(
+                    "local_reply",
+                    json!({"text":"模型正在安装，输入 /stop 可取消。"}),
+                ));
+                continue;
+            }
+            if action == "record"
+                && transcription
+                    .as_ref()
+                    .is_some_and(|t: &std::thread::JoinHandle<()>| !t.is_finished())
+            {
+                let _ = send(&event(
+                    "local_reply",
+                    json!({"text":"正在转写上一段录音，请稍后重试。"}),
+                ));
+                continue;
+            }
+            if action == "record" {
+                match handle(&mut app, json!({"type":"voice_start"})) {
+                    Ok(Some(value)) => {
+                        let _ = send(&value);
+                    }
+                    Err(error) => {
+                        let _ = send(&event("error", json!({"text":error,"voice":true})));
+                    }
+                    _ => (),
+                }
+            } else if action == "install" {
+                if let Some(old) = voice_install.take() {
+                    let _ = old.join();
+                }
+                let cancel = crate::cancellation::Cancellation::default();
+                voice_install_cancel = Some(cancel.clone());
+                let home = app.settings.home.clone();
+                voice_install = Some(std::thread::spawn(move || {
+                    let _scope = crate::cancellation::Scope::enter(cancel);
+                    let result = crate::voice_assets::run(&home, "install", |text| {
+                        let _ = send(&event("voice_asset_progress", json!({"text":text})));
+                    });
+                    let (text, ok) = match result {
+                        Ok(text) => (text, true),
+                        Err(text) => (text, false),
+                    };
+                    let _ = send(&event("voice_asset_result", json!({"text":text,"ok":ok})));
+                }));
+            } else {
+                let text = crate::voice_assets::run(&app.settings.home, action, |_| {})
+                    .unwrap_or_else(|error| error);
+                let _ = send(&event("local_reply", json!({"text":text})));
+            }
+            continue;
+        }
         if kind == "submit" || kind == "stop" {
             let text = if kind == "stop" {
                 "/stop"
@@ -120,7 +238,9 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
                     json!({"text":crate::steering::format_received("/stop")}),
                 ));
                 continue;
-            } else if handle.as_ref().is_some_and(|h| h.steer(text)) {
+            } else if crate::slash::parse(text).is_none()
+                && handle.as_ref().is_some_and(|h| h.steer(text))
+            {
                 let _ = send(&event(
                     "steering_received",
                     json!({"text":crate::steering::format_received(text)}),
@@ -140,17 +260,31 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
         }
         if kind == "shutdown" {
             shutdown = true;
+            if let Some(cancel) = &voice_install_cancel {
+                cancel.cancel();
+            }
             if let Some(token) = &transcription_cancel {
                 token.cancel();
             }
             epoch.fetch_add(1, Ordering::SeqCst);
             if let Some(h) = slot.lock().map_err(|_| "control lock poisoned")?.as_ref() {
-                h.stop();
+                h.stop_with_reason(crate::steering::StopReason::AppExit);
             }
             break;
         }
         if kind == "quit" {
             break;
+        }
+        if kind == "voice_start"
+            && transcription
+                .as_ref()
+                .is_some_and(|t: &std::thread::JoinHandle<()>| !t.is_finished())
+        {
+            let _ = send(&event(
+                "error",
+                json!({"text":"正在转写上一段录音，请稍后重试。","voice":true}),
+            ));
+            continue;
         }
         if kind == "voice_stop" {
             if transcription
@@ -191,12 +325,21 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
             }
         }
     }
+    if let Some(cancel) = &voice_install_cancel {
+        cancel.cancel();
+    }
+    if let Some(thread) = voice_install {
+        let _ = thread.join();
+    }
+    if let Some(thread) = mcp_query {
+        let _ = thread.join();
+    }
     drop(tx);
     let mut agent = actor.join().map_err(|_| "Agent worker panicked")?;
     if shutdown {
         if let Some(session) = &mut agent.session {
-            if session.has_pending_work() {
-                let text = session.submit("/stop")?.text;
+            if let Some(response) = session.stop_execution(crate::steering::StopReason::AppExit) {
+                let text = response.text;
                 let _ = send(&event("reply", json!({"text":text})));
             }
         }

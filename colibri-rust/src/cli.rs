@@ -124,6 +124,7 @@ fn run_inner<R: Read, W: Write + Send + 'static, E: Write + Send + 'static>(
             r#"Usage: colibri [--config path] <command>
 
 Commands:
+  voice <install|status|uninstall> Manage offline voice models
   version, --version             Show version
   help, --help                   Show this help
   ask <text>                     Send one request
@@ -139,6 +140,28 @@ Commands:
 Default config: ~/.colibri/config.toml (or $COLIBRI_HOME/config.toml)"#
         )
         .map_err(|error| error.to_string())?;
+        return Ok(0);
+    }
+
+    #[cfg(unix)]
+    if command == "voice" {
+        if rest.len() > 1 {
+            return Err("Usage: colibri voice <install|status|uninstall>".into());
+        }
+        let result = crate::voice_assets::run(
+            &crate::config::colibri_home(),
+            rest.first().map(String::as_str).unwrap_or("status"),
+            |text| {
+                if let Ok(mut out) = stderr.lock() {
+                    let _ = writeln!(out, "{text}");
+                }
+            },
+        )?;
+        writeln!(
+            stdout.lock().map_err(|_| "stdout lock poisoned")?,
+            "{result}"
+        )
+        .map_err(|e| e.to_string())?;
         return Ok(0);
     }
 
@@ -388,6 +411,17 @@ pub fn run_steering_pump(
 ) {
     while !stop.load(Ordering::SeqCst) {
         if let Some(line) = read_line(0.2) {
+            if matches!(
+                crate::slash::parse(&line),
+                Some(crate::slash::Command::Help)
+            ) {
+                eprintln!("{}", crate::slash::help());
+                continue;
+            }
+            if crate::slash::parse(&line).is_some() && line.trim() != "/stop" {
+                eprintln!("任务执行中，此命令未执行。请等待完成后重新输入，或在另一终端操作。");
+                continue;
+            }
             if handle.steer(line.trim()) {
                 eprintln!("{}", crate::steering::format_received(line.trim()));
             }
@@ -514,6 +548,32 @@ fn repl_loop<R: Read, W: Write + Send + 'static, E: Write + Send + 'static>(
         if user_text.trim().is_empty() {
             continue;
         }
+        #[cfg(unix)]
+        let user_text = if matches!(
+            crate::slash::parse(&user_text),
+            Some(crate::slash::Command::Voice(crate::slash::Voice::Record))
+        ) {
+            let result = crate::cardputer::record_terminal(
+                &crate::config::colibri_home(),
+                &mut reader,
+                &mut *stdout.lock().map_err(|_| "stdout lock poisoned")?,
+                prefer_process_tty,
+            );
+            match result {
+                Ok(Some(draft)) => draft,
+                Ok(None) => continue,
+                Err(error) => {
+                    writeln!(
+                        stderr.lock().map_err(|_| "stderr lock poisoned")?,
+                        "{error}"
+                    )
+                    .map_err(|e| e.to_string())?;
+                    continue;
+                }
+            }
+        } else {
+            user_text
+        };
         history.push(user_text.clone());
         match runtime_reloader.reload_if_changed() {
             RuntimeReloadResult::Unchanged => {}
