@@ -461,10 +461,10 @@ fn config_secrets_are_redacted_before_limits_and_model_context() {
 }
 
 #[test]
-fn changing_model_clears_capacity_override_but_key_refresh_preserves_it() {
+fn changing_model_preserves_general_context_budget() {
     let fixture = Fixture::new();
     let path = fixture.0.join("config.toml");
-    fs::write(&path, "[model]\nprovider='openai_compatible'\nbase_url='http://127.0.0.1:9999/v1'\nmodel='old'\ninput_context_tokens=8192\n").unwrap();
+    fs::write(&path, "[model]\nprovider='openai_compatible'\nbase_url='http://127.0.0.1:9999/v1'\nmodel='old'\n[session]\ninput_context_tokens=8192\n").unwrap();
     let same = pipe(
         &fixture.0,
         &[json!({
@@ -474,7 +474,7 @@ fn changing_model_clears_capacity_override_but_key_refresh_preserves_it() {
     assert_eq!(same[0]["type"], "model_saved");
     let value: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
-        value["model"]["input_context_tokens"].as_integer(),
+        value["session"]["input_context_tokens"].as_integer(),
         Some(8192)
     );
     let changed = pipe(
@@ -485,7 +485,10 @@ fn changing_model_clears_capacity_override_but_key_refresh_preserves_it() {
     );
     assert_eq!(changed[0]["type"], "model_saved");
     let value: toml::Value = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    assert!(value["model"].get("input_context_tokens").is_none());
+    assert_eq!(
+        value["session"]["input_context_tokens"].as_integer(),
+        Some(8192)
+    );
 }
 
 #[test]
@@ -493,50 +496,50 @@ fn menu_can_set_and_clear_optional_context_budget() {
     let fixture = Fixture::new();
     let response = pipe(
         &fixture.0,
-        &[json!({"type":"save","key":"session.max_context_memory_mib","value":"10"})],
+        &[json!({"type":"save","key":"session.input_context_tokens","value":"10"})],
     );
     assert_eq!(response[0]["type"], "saved");
     let text = fs::read_to_string(fixture.0.join("config.toml")).unwrap();
     let config: toml::Value = toml::from_str(&text).unwrap();
     assert_eq!(
-        config["session"]["max_context_memory_mib"].as_integer(),
+        config["session"]["input_context_tokens"].as_integer(),
         Some(10)
     );
     let response = pipe(
         &fixture.0,
-        &[json!({"type":"save","key":"session.max_context_memory_mib","value":"0"})],
+        &[json!({"type":"save","key":"session.input_context_tokens","value":"0"})],
     );
     assert_eq!(response[0]["type"], "saved");
     let text = fs::read_to_string(fixture.0.join("config.toml")).unwrap();
     let config: toml::Value = toml::from_str(&text).unwrap();
-    assert!(config["session"].get("max_context_memory_mib").is_none());
+    assert!(config["session"].get("input_context_tokens").is_none());
 }
 
 #[test]
-fn context_memory_budget_can_be_set_and_cleared_from_settings() {
+fn context_token_budget_can_be_set_and_cleared_from_settings() {
     let fixture = Fixture::new();
     let saved = pipe(
         &fixture.0,
         &[json!({
-            "type":"save","key":"session.max_context_memory_mib","value":"10"
+            "type":"save","key":"session.input_context_tokens","value":"10"
         })],
     );
     assert_eq!(saved[0]["type"], "saved");
     let path = fixture.0.join("config.toml");
     let value: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
-        value["session"]["max_context_memory_mib"].as_integer(),
+        value["session"]["input_context_tokens"].as_integer(),
         Some(10)
     );
     let cleared = pipe(
         &fixture.0,
         &[json!({
-            "type":"save","key":"session.max_context_memory_mib","value":"0"
+            "type":"save","key":"session.input_context_tokens","value":"0"
         })],
     );
     assert_eq!(cleared[0]["type"], "saved");
     let value: toml::Value = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    assert!(value["session"].get("max_context_memory_mib").is_none());
+    assert!(value["session"].get("input_context_tokens").is_none());
 }
 
 #[test]
@@ -997,4 +1000,41 @@ fn voice_uses_only_managed_models_and_never_reuses_engine_payload_models() {
     assert!(!home.join("voice/disabled").exists());
     assert!(engine.join("encoder.ncnn.bin").exists());
     assert!(run_voice("status").contains("尚未安装"));
+}
+
+#[test]
+fn app_can_edit_current_model_window_independently_of_general_budget() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("config.toml"), "[model]\nprovider='fake'\nbase_url='https://example.invalid/v1'\nmodel='new-model'\n[session]\ninput_context_tokens=65536\n").unwrap();
+    let rows = pipe(
+        &fixture.0,
+        &[
+            json!({"type":"save","key":"model.context_window","value":"131072"}),
+            json!({"type":"settings"}),
+        ],
+    );
+    assert_eq!(rows[0]["type"], "saved");
+    let config =
+        colibri_rust::config::AgentConfig::load(Some(&fixture.0.join("config.toml"))).unwrap();
+    assert_eq!(config.session.input_context_tokens, 65536);
+    assert_eq!(
+        colibri_rust::model_capabilities::resolve(&config.model).context_window,
+        131072
+    );
+    let old = fs::read(fixture.0.join("models.json")).unwrap();
+    let invalid = pipe(
+        &fixture.0,
+        &[json!({"type":"save","key":"model.context_window","value":"-1"})],
+    );
+    assert_eq!(invalid[0]["type"], "error");
+    assert_eq!(fs::read(fixture.0.join("models.json")).unwrap(), old);
+    let reset = pipe(
+        &fixture.0,
+        &[json!({"type":"save","key":"model.context_window","value":"0"})],
+    );
+    assert_eq!(reset[0]["type"], "saved");
+    assert_eq!(
+        colibri_rust::model_capabilities::resolve(&config.model).source,
+        "fallback"
+    );
 }

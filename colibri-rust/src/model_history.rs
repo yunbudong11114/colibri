@@ -11,8 +11,16 @@ pub struct ContextUpdate {
     pub text: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContextUsage {
+    pub total_tokens: usize,
+    pub model_key: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModelHistory {
+    #[serde(default)]
+    pub last_usage: Option<ContextUsage>,
     pub messages: Vec<Message>,
     pub summary: String,
     pub context_updates: Vec<ContextUpdate>,

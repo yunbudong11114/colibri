@@ -36,6 +36,11 @@ impl Settings {
     pub fn initialize(&self) -> Result<(), String> {
         fs::create_dir_all(&self.home).map_err(|e| e.to_string())?;
         let _lock = lock(&self.home.join("settings.lock")).map_err(|e| e.to_string())?;
+        let catalog = self.home.join("models.json");
+        if !catalog.exists() {
+            atomic_write(&catalog, crate::model_catalog::DEFAULT_DOCUMENT.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
         let mut document = self.document()?;
         let mut changed = false;
         if !document.contains_key("model") {
@@ -88,6 +93,15 @@ impl Settings {
     }
 
     pub fn save(&self, key: &str, raw: &str) -> Result<(), String> {
+        if key == "session.input_context_tokens" {
+            let value = raw.parse::<usize>().map_err(|_| "请输入非负token整数")?;
+            return crate::config::set_context_tokens(&self.path(), value);
+        }
+
+        if key == "model.context_window" {
+            let value = raw.parse::<usize>().map_err(|_| "请输入非负token整数")?;
+            return crate::model_catalog::set_window(&self.config()?.model, value);
+        }
         let defaults = defaults();
         let default = defaults.get(key).ok_or("未知设置项")?;
         let value = if default.is_string() {
@@ -121,33 +135,7 @@ impl Settings {
             }
             _ => {}
         }
-        self.update(|stored| {
-            if key == "session.max_context_memory_mib" && value.as_u64() == Some(0) {
-                if let Some(table) = stored
-                    .get_mut("session")
-                    .and_then(|item| item.as_table_mut())
-                {
-                    table.remove("max_context_memory_mib");
-                }
-                return Ok(());
-            }
-            if matches!(key, "model.provider" | "model.base_url" | "model.model") {
-                let current = parse_document(stored, &self.home)?;
-                let previous = match key {
-                    "model.provider" => &current.model.provider,
-                    "model.base_url" => &current.model.base_url,
-                    _ => &current.model.model,
-                };
-                if value.as_str() != Some(previous.as_str()) {
-                    if let Some(model) =
-                        stored.get_mut("model").and_then(|item| item.as_table_mut())
-                    {
-                        model.remove("input_context_tokens");
-                    }
-                }
-            }
-            set_field(stored, key, &value)
-        })
+        self.update(|stored| set_field(stored, key, &value))
     }
 
     pub fn save_model(&self, base: &str, model: &str, key: Option<&str>) -> Result<(), String> {
@@ -162,11 +150,6 @@ impl Settings {
         self.update(|stored| {
             let config = parse_document(stored, &self.home)?;
             let same = config.model.base_url.trim_end_matches('/') == base;
-            if !same || config.model.model != model.trim() {
-                if let Some(table) = stored.get_mut("model").and_then(|item| item.as_table_mut()) {
-                    table.remove("input_context_tokens");
-                }
-            }
             let key = key
                 .map(str::trim)
                 .unwrap_or(if same { &config.model.api_key } else { "" });
@@ -209,6 +192,7 @@ impl Settings {
 
 fn parse_document(document: &DocumentMut, home: &Path) -> Result<AgentConfig, String> {
     let mut config = AgentConfig::user_defaults();
+    config.set_paths(&home.join("config.toml"))?;
     config.memory.root = home.join("memory");
     let value = document
         .to_string()
@@ -241,12 +225,13 @@ fn set_field(document: &mut DocumentMut, key: &str, value: &Value) -> Result<(),
 fn menu_fields(config: &AgentConfig) -> Map<String, Value> {
     json!({
         "model.provider":config.model.provider, "model.base_url":config.model.base_url,
+        "model.context_window":crate::model_catalog::configured(&config.model).map_or(0,|e|e.context_window),
         "model.model":config.model.model, "model.api_key":config.model.api_key,
         "vision.model":config.vision.model, "vision.base_url":config.vision.base_url,
         "vision.api_key":config.vision.api_key, "vision.timeout_seconds":config.vision.timeout_seconds,
         "vision.max_image_bytes":config.vision.max_image_bytes,
         "session.transcript":config.session.transcript,
-        "session.max_context_memory_mib":config.session.max_context_memory_mib.unwrap_or(0),
+        "session.input_context_tokens":config.session.input_context_tokens,
         "session.restore_transcript":config.session.restore_transcript,
         "session.transcript_retention_days":config.session.transcript_retention_days,
         "session.transcript_max_total_bytes":config.session.transcript_max_total_bytes,

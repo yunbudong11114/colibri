@@ -451,7 +451,7 @@ fn transcript_events(home: &Home) -> Vec<Value> {
 fn idle_exit_after_completed_job_never_generates_stop_messages() {
     let home = Home::new();
     let mut worker = Worker::new(&home);
-    worker.send(json!({"type":"submit","text":"tool:shell.run {\"command\":\"printf done\",\"background\":true}"}));
+    worker.send(json!({"type":"submit","text":"tool:shell.run {\"command\":\"printf done\",\"background\":true,\"description\":\"验证命令执行与中断\"}"}));
     worker.until("reply");
     let started = Instant::now();
     loop {
@@ -507,7 +507,7 @@ fn explicit_idle_stop_is_a_real_user_message_without_cancelled_conclusion() {
 fn running_background_job_is_stopped_on_app_exit_without_user_message() {
     let home = Home::new();
     let mut worker = Worker::new(&home);
-    worker.send(json!({"type":"submit","text":"tool:shell.run {\"command\":\"sleep 30\",\"background\":true}"}));
+    worker.send(json!({"type":"submit","text":"tool:shell.run {\"command\":\"sleep 30\",\"background\":true,\"description\":\"验证命令执行与中断\"}"}));
     worker.until("reply");
     worker.send(json!({"type":"shutdown"}));
     assert!(worker.until("reply")["text"]

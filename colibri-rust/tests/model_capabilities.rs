@@ -30,7 +30,7 @@ fn custom_and_lookalike_origins_have_conservative_defaults() {
         "http://localhost:8000/v1",
     ] {
         let limits = resolve(&model(base, "deepseek-flash"));
-        assert_eq!(limits.context_window, 48_000);
+        assert_eq!(limits.context_window, 65_536);
         assert_eq!(limits.source, "fallback");
     }
     assert_eq!(
@@ -40,15 +40,17 @@ fn custom_and_lookalike_origins_have_conservative_defaults() {
 }
 
 #[test]
-fn custom_overrides_work_and_known_capacity_cannot_be_exceeded() {
+fn editable_catalog_overrides_only_the_exact_endpoint_and_model() {
+    let home = std::env::temp_dir().join(format!("colibri-catalog-test-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
     let mut config = model("http://localhost:8000/v1", "local");
-    config.input_context_tokens = 8192;
+    config.catalog_path = home.join("models.json");
+    colibri_rust::model_catalog::set_window(&config, 8192).unwrap();
     assert_eq!(resolve(&config).context_window, 8192);
-    assert_eq!(resolve(&config).max_output_tokens, 4096);
-    config.base_url = "https://api.openai.com/v1".into();
-    config.model = "gpt-4o".into();
-    config.input_context_tokens = 1_000_000;
-    assert_eq!(resolve(&config).context_window, 128_000);
+    assert_eq!(resolve(&config).source, "model_config");
+    config.base_url = "http://localhost:8000/v2".into();
+    assert_eq!(resolve(&config).source, "fallback");
+    std::fs::remove_dir_all(home).unwrap();
 }
 
 #[test]

@@ -149,6 +149,12 @@ impl App {
             .with_working_directory(self.settings.home.clone())
             .with_runtime_home(self.settings.home.clone())
             .with_status_callback(false, Arc::clone(&self.notice));
+            if self.control.is_some() {
+                let home = self.settings.home.clone();
+                session = session.with_context_meter_callback(Arc::new(move |value| {
+                    protocol::publish_context_meter(&home, value, None)
+                }));
+            }
             if let Some(activity) = &self.activity {
                 session = session.with_activity_callback(Arc::clone(activity));
             }

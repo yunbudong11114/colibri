@@ -1,6 +1,109 @@
 //! Responsive device protocol; execution semantics stay in AgentSession.
 use super::*;
 
+// The presentation cache avoids replaying model history on every App launch.
+static METER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static METER_REVISION: Mutex<u64> = Mutex::new(0);
+fn meter_path(home: &std::path::Path) -> PathBuf {
+    home.join("run/app-context-meter.json")
+}
+fn transcript_signature(home: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    let mut files = fs::read_dir(home.join("transcripts"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .collect::<Vec<_>>();
+    files.sort();
+    let mut hash = Sha256::new();
+    for path in files {
+        if let Ok(m) = fs::metadata(&path) {
+            hash.update(path.file_name().unwrap_or_default().as_encoded_bytes());
+            hash.update(m.len().to_le_bytes());
+            let time = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |t| t.as_nanos());
+            hash.update(time.to_le_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+pub(super) fn publish_context_meter(home: &std::path::Path, value: Value, expected: Option<u64>) {
+    let mut revision = METER_REVISION.lock().unwrap_or_else(|e| e.into_inner());
+    if expected.is_some_and(|n| n != *revision) {
+        return;
+    }
+    *revision = revision.wrapping_add(1);
+    let mut cached = value.clone();
+    cached["transcript_signature"] = json!(transcript_signature(home));
+    if let Ok(bytes) = serde_json::to_vec(&cached) {
+        let _ = fs::create_dir_all(home.join("run"));
+        let _ = crate::config_io::atomic_write(&meter_path(home), &bytes);
+    }
+    if METER_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+        let _ = send(&event("context_meter", value));
+    }
+}
+fn cached_usage(home: &std::path::Path) -> Option<Option<crate::model_history::ContextUsage>> {
+    let path = meter_path(home);
+    let metadata = fs::metadata(&path).ok()?;
+    if metadata.len() > 16384 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(16385)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 16384 {
+        return None;
+    }
+    let row: Value = serde_json::from_slice(&bytes).ok()?;
+    if row["transcript_signature"].as_str() != Some(transcript_signature(home).as_str()) {
+        return None;
+    }
+    let key = row["model_key"].as_str()?.to_owned();
+    if row["used_tokens"].is_null() {
+        return Some(None);
+    }
+    let total_tokens = usize::try_from(row["used_tokens"].as_u64()?).ok()?;
+    Some(Some(crate::model_history::ContextUsage {
+        total_tokens,
+        model_key: key,
+    }))
+}
+fn restored_meter(home: &std::path::Path, config: &crate::config::AgentConfig) -> Value {
+    if !config.session.transcript || !config.session.restore_transcript {
+        return crate::context_meter::snapshot(
+            config,
+            crate::model_metadata::peek(&config.model, home),
+            None,
+        );
+    }
+    let usage = cached_usage(home).unwrap_or_else(|| {
+        TranscriptHistoryLoader::for_home(home.to_path_buf())
+            .load_model("local")
+            .last_usage
+    });
+    let live = Settings {
+        home: home.to_path_buf(),
+    }
+    .config()
+    .unwrap_or_else(|_| config.clone());
+    let usage = if live.session.transcript && live.session.restore_transcript {
+        usage
+    } else {
+        None
+    };
+    let caps = crate::model_metadata::peek(&live.model, home);
+    crate::context_meter::snapshot(&live, caps, usage.as_ref())
+}
+
 pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
     use std::sync::{
         atomic::{AtomicU64, Ordering},
@@ -10,6 +113,7 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
         let _ = send(&event("status", json!({"text":text})));
     });
     let history_home = home.clone();
+    let mut meter_reader: Option<std::thread::JoinHandle<()>> = None;
     let mut history_reader: Option<std::thread::JoinHandle<()>> = None;
     let mut app = App::new(home.clone(), Arc::clone(&notice));
     if let Err(error) = app
@@ -77,6 +181,23 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
             }
         };
         let kind = request["type"].as_str().unwrap_or("");
+        if kind == "context_status" {
+            METER_ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+            if !meter_reader.as_ref().is_some_and(|t| !t.is_finished()) {
+                if let Some(old) = meter_reader.take() {
+                    let _ = old.join();
+                }
+                if let Ok(config) = app.settings.config() {
+                    let home = app.settings.home.clone();
+                    let revision = *METER_REVISION.lock().unwrap_or_else(|e| e.into_inner());
+                    meter_reader = Some(std::thread::spawn(move || {
+                        let value = restored_meter(&home, &config);
+                        publish_context_meter(&home, value, Some(revision));
+                    }));
+                }
+            }
+            continue;
+        }
         if kind == "history_page" {
             let id = request["request_id"].as_u64().unwrap_or(0);
             if history_reader.as_ref().is_some_and(|t| !t.is_finished()) {
@@ -347,6 +468,9 @@ pub(super) fn pipe(home: PathBuf) -> Result<(), String> {
     }
     if let Some(t) = transcription {
         let _ = t.join();
+    }
+    if let Some(reader) = meter_reader {
+        let _ = reader.join();
     }
     if let Some(reader) = history_reader {
         let _ = reader.join();

@@ -152,7 +152,7 @@ fn default_config_matches_python_runtime_defaults() {
     assert_eq!(config.model.provider, "fake");
     assert_eq!(config.model.model, "fake-colibri-model");
     assert_eq!(config.model.max_output_tokens, 16384);
-    assert_eq!(config.model.input_context_tokens, 0);
+    assert_eq!(config.session.input_context_tokens, 0);
     assert_eq!(config.model.max_retries, 2);
     assert_eq!(config.model.retry_backoff_ms, 500);
     assert_eq!(config.vision.model, "");
@@ -195,7 +195,6 @@ provider = "openai_compatible"
 model = "gpt-4.1-mini"
 api_key = "inline-key"
 timeout_seconds = 45
-input_context_tokens = 1000000
 
 [vision]
 model = "vision-model"
@@ -205,6 +204,7 @@ timeout_seconds = 33
 max_image_bytes = 1234
 
 [session]
+input_context_tokens = 1000000
 idle_exit_enabled = true
 idle_exit_seconds = 12
 restore_transcript = false
@@ -229,7 +229,7 @@ allow_from = ["user-1"]
     assert_eq!(config.model.model, "gpt-4.1-mini");
     assert_eq!(config.model.api_key, "inline-key");
     assert_eq!(config.model.timeout_seconds, 45);
-    assert_eq!(config.model.input_context_tokens, 1000000);
+    assert_eq!(config.session.input_context_tokens, 1000000);
     assert_eq!(config.vision.model, "vision-model");
     assert_eq!(config.vision.base_url, "https://vision.example/v1");
     assert_eq!(config.vision.api_key, "vision-key");
@@ -1136,7 +1136,7 @@ fn submit_appends_media_paths_to_user_message_like_python() {
 #[test]
 fn session_uses_model_assisted_compact_and_retains_latest_user_like_python() {
     let mut config = AgentConfig::default();
-    config.model.input_context_tokens = 100;
+    config.session.input_context_tokens = 100;
     config.model.provider = "openai_compatible".to_string();
     config.session.transcript = false;
     config.memory.enabled = false;
@@ -1146,6 +1146,7 @@ fn session_uses_model_assisted_compact_and_retains_latest_user_like_python() {
         .messages
         .push(Message::new("assistant", "old assistant"));
 
+    let mut session = with_reported_usage(session, 100_000);
     let response = session.submit("latest request").unwrap();
 
     assert_eq!(response.text, "done");
@@ -1158,7 +1159,7 @@ fn session_uses_model_assisted_compact_and_retains_latest_user_like_python() {
 #[test]
 fn session_compacts_when_model_input_tokens_reach_threshold_like_python() {
     let mut config = AgentConfig::default();
-    config.model.input_context_tokens = 30;
+    config.session.input_context_tokens = 30;
     config.session.transcript = false;
     config.memory.enabled = false;
     let mut session = AgentSession::new(config, Box::new(BudgetInspectModel));
@@ -1171,6 +1172,7 @@ fn session_compacts_when_model_input_tokens_reach_threshold_like_python() {
         &format!("old assistant {}", "y".repeat(50)),
     ));
 
+    let mut session = with_reported_usage(session, 100_000);
     let response = session.submit("latest message").unwrap();
 
     assert_eq!(response.text, "budget ok");
@@ -1190,11 +1192,12 @@ fn session_uses_output_reserve_for_compaction_threshold_like_python() {
         SYSTEM_PROMPT,
         &tools,
     );
-    config.model.input_context_tokens = estimated.saturating_mul(14) / 10;
+    config.session.input_context_tokens = estimated.saturating_mul(14) / 10;
     config.model.max_output_tokens = estimated / 2;
     let mut session = AgentSession::new(config, Box::new(BudgetInspectModel));
     session.messages.push(old_message);
 
+    let mut session = with_reported_usage(session, 100_000);
     let response = session.submit("latest message").unwrap();
 
     assert_eq!(response.text, "budget ok");
@@ -1249,7 +1252,7 @@ fn session_records_stop_reason_and_usage_in_transcript_like_python() {
 fn session_uses_reported_usage_as_next_request_anchor_like_python() {
     let calls = Arc::new(Mutex::new(0usize));
     let mut config = AgentConfig::default();
-    config.model.input_context_tokens = 240;
+    config.session.input_context_tokens = 240;
     config.model.max_output_tokens = 80;
     config.session.transcript = false;
     config.memory.enabled = false;
@@ -1408,15 +1411,13 @@ fn session_does_not_log_context_budget_for_token_triggered_compaction_like_pytho
     let temp = temp_dir("session-context-events");
     let transcript_path = temp.join("transcripts/events.jsonl");
     let mut config = AgentConfig::default();
-    config.model.input_context_tokens = 30;
+    config.session.input_context_tokens = 30;
     config.session.transcript = true;
     config.memory.enabled = false;
     let writer = TranscriptWriter::new(transcript_path.clone(), BTreeMap::new(), 0, 0).unwrap();
     let mut session = AgentSession::from_shared(
         Arc::new(config),
-        Arc::new(Mutex::new(
-            Box::new(FakeModel::new()) as Box<dyn ModelClient>
-        )),
+        Arc::new(Mutex::new(Box::new(ReportedFake) as Box<dyn ModelClient>)),
         Some(Arc::new(Mutex::new(writer))),
         BTreeMap::new(),
     );
@@ -1475,7 +1476,7 @@ fn session_keeps_large_tool_result_text_for_model_context_like_python() {
 #[test]
 fn context_pressure_warning_is_not_injected_for_large_model_input_like_python() {
     let mut config = AgentConfig::default();
-    config.model.input_context_tokens = 30;
+    config.session.input_context_tokens = 30;
     config.session.transcript = false;
     config.memory.enabled = false;
     let mut session = AgentSession::new(config, Box::new(RepeatedBudgetPressureModel::new()));
@@ -1501,7 +1502,7 @@ fn session_falls_back_and_logs_compact_error_like_python() {
     let temp = temp_dir("session-compact-error");
     let transcript_path = temp.join("transcripts/events.jsonl");
     let mut config = AgentConfig::default();
-    config.model.input_context_tokens = 100;
+    config.session.input_context_tokens = 100;
     config.model.provider = "openai_compatible".to_string();
     config.session.transcript = true;
     config.memory.enabled = false;
@@ -2984,14 +2985,14 @@ fn gateway_hot_reload_uses_the_shared_direct_config() {
     let path = temp.join("config.toml");
     fs::write(
         &path,
-        "[model]\nprovider = \"fake\"\nmodel = \"before\"\n[session]\nmax_context_memory_mib = 7\n",
+        "[model]\nprovider = \"fake\"\nmodel = \"before\"\n[session]\ninput_context_tokens = 7\n",
     )
     .unwrap();
     let config = AgentConfig::load(Some(&path)).unwrap();
     let mut cache = GatewaySessionCache::new_with_config_path(config, Some(path.clone())).unwrap();
     fs::write(
         &path,
-        "[model]\nprovider = \"fake\"\nmodel = \"after-longer\"\n[vision]\nmodel = \"vision-after\"\n[session]\nmax_context_memory_mib = 10\n",
+        "[model]\nprovider = \"fake\"\nmodel = \"after-longer\"\n[vision]\nmodel = \"vision-after\"\n[session]\ninput_context_tokens = 10\n",
     )
     .unwrap();
 
@@ -3000,7 +3001,7 @@ fn gateway_hot_reload_uses_the_shared_direct_config() {
 
     assert_eq!(session.config.model.model, "after-longer");
     assert_eq!(session.config.vision.model, "vision-after");
-    assert_eq!(session.config.session.max_context_memory_mib, Some(10));
+    assert_eq!(session.config.session.input_context_tokens, 10);
 }
 
 #[test]
@@ -4379,6 +4380,12 @@ impl ModelClient for FailingCompactModel {
             return Err("compact boom".to_string());
         }
         Ok(colibri_rust::messages::ModelResponse {
+            usage: Some(ModelUsage {
+                input_tokens: 80,
+                output_tokens: 1,
+                total_tokens: 81,
+                ..Default::default()
+            }),
             text: format!("ok-{}", self.calls),
             tool_calls: Vec::new(),
             ..Default::default()
@@ -5050,4 +5057,49 @@ fn shipped_example_configuration_loads() {
     let path = temp.join("config.toml");
     fs::write(&path, include_str!("../../configs/agent.example.toml")).unwrap();
     AgentConfig::load(Some(&path)).unwrap();
+}
+
+fn with_reported_usage(session: AgentSession, tokens: usize) -> AgentSession {
+    use sha2::{Digest, Sha256};
+    let config = &session.config.model;
+    let key = format!(
+        "{:x}",
+        Sha256::digest(
+            format!(
+                "{}\n{}\n{}",
+                config.provider,
+                config.base_url.trim_end_matches('/'),
+                config.model
+            )
+            .as_bytes()
+        )
+    );
+    session.with_model_history_loader(Box::new(move || {
+        colibri_rust::model_history::ModelHistory {
+            last_usage: Some(colibri_rust::model_history::ContextUsage {
+                total_tokens: tokens,
+                model_key: key.clone(),
+            }),
+            ..Default::default()
+        }
+    }))
+}
+struct ReportedFake;
+impl ModelClient for ReportedFake {
+    fn complete(
+        &mut self,
+        m: &[Message],
+        t: &[serde_json::Value],
+        s: &str,
+        l: &ModelLimits,
+    ) -> Result<colibri_rust::messages::ModelResponse, String> {
+        let mut response = FakeModel::new().complete(m, t, s, l)?;
+        response.usage = Some(ModelUsage {
+            input_tokens: 24,
+            output_tokens: 1,
+            total_tokens: 25,
+            ..Default::default()
+        });
+        Ok(response)
+    }
 }

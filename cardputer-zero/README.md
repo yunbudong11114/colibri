@@ -146,3 +146,17 @@ CLI 对应 colibri voice install、colibri voice status、colibri voice uninstal
 `/voice` 各端均等同 `/voice status`。`/voice record` 在本地 App 或有兼容引擎的 REPL 开始录音，App 与 Fn+空格复用同一流程；录音后先进入草稿，发送后才成为聊天消息。微信不允许远程启动麦克风。没有兼容引擎的平台明确提示不可用，不会因此下载模型。
 
 `/clear` 仅用于 App 清理显示；`/new`、`/set` 仅限掌机终端 REPL；`/quit`、`/exit` 按各终端支持范围退出。其他入口不执行这些终端操作。时间、MCP、语音状态/管理与错误命令的临时回复不恢复为聊天历史；压缩保存实际上下文检查点，停止保存阶段性结论。
+
+
+### 上下文预算与模型容量
+`config.toml` 的 `[session].input_context_tokens` 是通用 token 预算。0或省略时使用当前模型容量；无法识别时使用65,536。每次模型请求前，以上次API实际输入（含缓存）加输出检查80%阈值，不估算新增内容；已知模型的安全容量仍限制预算，上下文超限可压缩重试一次。
+App“历史与上下文”编辑通用预算；“模型 → 当前模型窗口”编辑当前API地址、模型ID对应的窗口容量，0撤销人工覆盖。
+同目录 `models.json` 格式：
+```json
+{"models":[{"base_url":"https://api.example/v1","model":"model-id","context_window":131072,"max_output_tokens":16384}]}
+```
+用户模型文件优先于API元数据，最后使用软件模板或65,536兜底。精确匹配API地址（仅忽略尾部斜杠和/chat/completions）与模型ID。App首次启动创建模板；后续安装升级不覆盖用户文件。未创建文件的CLI也可先调用config.describe，再用config.set创建。
+Agent通过 `config.describe(section=context|models)` 查询，`config.validate(section=...,document=...)`校验，`config.set(section=...,document=...)`保存。context只接受`{"input_context_tokens":65536}`，models接受完整容量表并保留无关条目。旧内存字段及旧`[model].input_context_tokens`不兼容。
+
+聊天输入框中/英右侧的绿色细圆环显示最近一次普通模型响应的实际输入+输出占通用上下文预算的比例。每次模型响应后更新，不估算输入中的文字；达到压缩阈值后在下一请求前压缩。没有有效usage或刚完成压缩时为暗色空心环，表示尚未测量，分母仍有容量/兜底预算。录音、转写、菜单及配置编辑时隐藏，回到聊天恢复。
+`/clear`仅清理显示，不改变圆环；`/help`、`/time`、MCP查询、`/voice status`及`/stop`不重置用量。`/compact`成功后等待下一次普通模型响应重新测量；摘要请求的usage不是压缩后新上下文的占用。

@@ -21,12 +21,6 @@ pub const SYSTEM_PROMPT: &str = "Your name is Colibri, a practical personal agen
 pub const MODEL_UNAVAILABLE_TEXT: &str = "模型暂时不可用，请检查网络后重试。";
 pub const TRUNCATED_TOOL_CALL_TEXT: &str = "Tool call was truncated because the model reached its output limit; retry the call with complete arguments.";
 
-struct UsageAnchor {
-    total_tokens: usize,
-    message_count: usize,
-    prefix_fingerprint: u64,
-}
-
 pub trait SessionToolExtension: Send + Sync {
     fn specs(&self) -> Vec<serde_json::Value>;
     fn refresh(&mut self) {}
@@ -41,6 +35,7 @@ pub struct AgentSession {
     transcript: Option<Arc<Mutex<TranscriptWriter>>>,
     transcript_metadata: BTreeMap<String, String>,
     activity_callback: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    context_meter_callback: Option<Arc<dyn Fn(serde_json::Value) + Send + Sync>>,
     last_activity: Mutex<String>,
     status_enabled: bool,
     status_callback: Option<Arc<dyn Fn(&str) + Send + Sync>>,
@@ -55,7 +50,7 @@ pub struct AgentSession {
     owned_jobs: std::collections::BTreeSet<String>,
     steering: Arc<SteeringState>,
     steer_notifier: Option<Arc<dyn Fn(String) + Send + Sync>>,
-    usage_anchor: Option<UsageAnchor>,
+    usage_anchor: Option<crate::model_history::ContextUsage>,
     request_capabilities: crate::model_capabilities::ModelCapabilities,
 }
 
@@ -107,6 +102,7 @@ impl AgentSession {
             transcript,
             transcript_metadata,
             activity_callback: None,
+            context_meter_callback: None,
             last_activity: Mutex::new(String::new()),
             status_enabled: false,
             status_callback: None,
@@ -174,10 +170,33 @@ impl AgentSession {
         self.messages = previous.messages;
         self.summary = previous.summary;
         self.context_updates = previous.context_updates;
+        self.usage_anchor = previous
+            .usage_anchor
+            .filter(|u| u.model_key == self.usage_model_key());
         self.history_loaded = false;
     }
 
     /// Transient progress for frontends; never added to conversation history.
+    pub fn with_context_meter_callback(
+        mut self,
+        callback: Arc<dyn Fn(serde_json::Value) + Send + Sync>,
+    ) -> Self {
+        self.context_meter_callback = Some(callback);
+        self
+    }
+    pub fn context_meter_status(&self) -> serde_json::Value {
+        crate::context_meter::snapshot(
+            &self.config,
+            self.request_capabilities,
+            self.usage_anchor.as_ref(),
+        )
+    }
+    pub(super) fn notify_context_meter(&self) {
+        if let Some(callback) = &self.context_meter_callback {
+            callback(self.context_meter_status());
+        }
+    }
+
     pub fn with_activity_callback(mut self, callback: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
         self.activity_callback = Some(callback);
         self
@@ -292,9 +311,15 @@ impl AgentSession {
         if self.config.mcp_servers != config.mcp_servers {
             self.direct_tools = None;
         }
+        let old_key = self.usage_model_key();
         self.config = config;
         self.model = model;
-        self.usage_anchor = None;
+        self.request_capabilities =
+            crate::model_metadata::peek(&self.config.model, &self.runtime_home);
+        if old_key != self.usage_model_key() {
+            self.usage_anchor = None;
+        }
+        self.notify_context_meter();
     }
 
     pub fn runtime_snapshot(&self) -> RuntimeSnapshot {
@@ -578,6 +603,7 @@ impl AgentSession {
     }
 
     fn refresh_request_capabilities(&mut self) -> Result<(), String> {
+        crate::model_catalog::read(&self.config.model.catalog_path)?;
         let home = self.runtime_home.clone();
         self.request_capabilities = self
             .model
@@ -585,6 +611,7 @@ impl AgentSession {
             .map_err(|_| "model lock poisoned".to_string())?
             .capabilities(&home)
             .unwrap_or_else(|| crate::model_capabilities::resolve(&self.config.model));
+        self.notify_context_meter();
         self.write_transcript(
             "model_context",
             serde_json::json!({
@@ -620,14 +647,6 @@ impl AgentSession {
                 return Err("cancelled".into());
             }
             self.compact_for_completion_if_needed(tools);
-            if self.context_memory_exceeded(tools) {
-                return Ok(AgentResponse {
-                    text:
-                        "当前任务产生的内容超过已配置的上下文内存预算，请缩小文件或命令输出范围后继续。"
-                            .into(),
-                    error_type: Some("context_memory_budget".into()),
-                });
-            }
             let mut model_messages = self.model_messages();
             let mut overflow_retried = false;
             let response = loop {
@@ -788,6 +807,15 @@ impl AgentSession {
             None => run_tool_map(&call.name, &execution_arguments, context)
                 .unwrap_or_else(|e| ToolResult::error("tool_error", e)),
         };
+        if result.ok
+            && call.name == "config.set"
+            && call.arguments.get("section").and_then(|v| v.as_str()) == Some("context")
+        {
+            if let Ok(updated) = AgentConfig::load(Some(&self.config.config_path)) {
+                Arc::make_mut(&mut self.config).session.input_context_tokens =
+                    updated.session.input_context_tokens;
+            }
+        }
         crate::secrets::redact_tool_output(&self.config, &mut result.text);
         #[cfg(unix)]
         if let Some(id) = task_id {

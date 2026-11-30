@@ -1,11 +1,17 @@
 #include "input.hpp"
+#include "backspace_repeat.hpp"
 #include <chrono>
+#include <cerrno>
 #include <optional>
 
 namespace {
 using EscapeClock = std::chrono::steady_clock;
 constexpr auto EscapeHold = std::chrono::milliseconds(1500);
 std::optional<EscapeClock::time_point> escape_pressed;
+colibri_ui::BackspaceRepeat backspace_repeat;
+std::uint64_t input_millis() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(EscapeClock::now().time_since_epoch()).count());
+}
 
 bool escape_expired() {
     return escape_pressed && EscapeClock::now() - *escape_pressed >= EscapeHold;
@@ -32,9 +38,11 @@ std::deque<SDL_Event> events;
 std::mutex events_mutex;
 int enqueue(void*, SDL_Event* event) {
     const bool closed = event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_CLOSE;
-    const bool escape_released = event->type == SDL_KEYUP && event->key.keysym.sym == SDLK_ESCAPE;
+    const bool key_released = event->type == SDL_KEYUP &&
+        (event->key.keysym.sym == SDLK_ESCAPE || event->key.keysym.sym == SDLK_BACKSPACE);
+    const bool unfocused = event->type == SDL_WINDOWEVENT && event->window.event == SDL_WINDOWEVENT_FOCUS_LOST;
     if (event->type == SDL_TEXTINPUT || event->type == SDL_KEYDOWN ||
-        escape_released || event->type == SDL_QUIT || closed) {
+        key_released || event->type == SDL_QUIT || closed || unfocused) {
         std::lock_guard lock(events_mutex);
         events.push_back(*event);
     }
@@ -58,12 +66,22 @@ bool poll_input(const KeyHandler& key, const TextHandler& text, const InputFilte
     }
     static bool suppress_text = false;
     for (const auto& event : pending) {
-        if (event.type == SDL_QUIT || event.type == SDL_WINDOWEVENT) return false;
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            backspace_repeat.cancel(); escape_pressed.reset(); suppress_text = false; continue;
+        }
+        if (event.type == SDL_QUIT || event.type == SDL_WINDOWEVENT) { backspace_repeat.cancel(); return false; }
         if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
             const bool consumed = filter && filter(event.key.keysym.scancode,
                 event.type == SDL_KEYUP ? 0 : event.key.repeat ? 2 : 1);
             if (event.type == SDL_KEYDOWN) suppress_text = consumed;
-            if (consumed) continue;
+            if (consumed) { backspace_repeat.cancel(); continue; }
+            if (event.type == SDL_KEYDOWN && !event.key.repeat && event.key.keysym.sym != SDLK_BACKSPACE)
+                backspace_repeat.cancel();
+            if (event.key.keysym.sym == SDLK_BACKSPACE) {
+                if (event.type == SDL_KEYUP) backspace_repeat.cancel();
+                else if (!event.key.repeat && backspace_repeat.press(input_millis())) key(Key::Backspace);
+                continue;
+            }
         }
         if (event.type == SDL_TEXTINPUT && !suppress_text) text(event.text.text);
         if ((event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) && event.key.keysym.sym == SDLK_ESCAPE) {
@@ -84,9 +102,12 @@ bool poll_input(const KeyHandler& key, const TextHandler& text, const InputFilte
         case SDLK_PAGEDOWN: if (!event.key.repeat) key(Key::ChatBottom); break;
         case SDLK_HOME: if (!event.key.repeat) key(Key::DraftStart); break;
         case SDLK_END: if (!event.key.repeat) key(Key::DraftEnd); break;
-        case SDLK_BACKSPACE: key(Key::Backspace); break;
         case SDLK_TAB: key(Key::Tab); break;
         }
+    }
+    if (backspace_repeat.poll(input_millis())) {
+        if (filter && filter(SDL_SCANCODE_BACKSPACE, 2)) backspace_repeat.cancel();
+        else key(Key::Backspace);
     }
     return !escape_expired();
 }
@@ -182,9 +203,16 @@ bool poll_input(const KeyHandler& key, const TextHandler& text, const InputFilte
     const int fd = device.fd;
     static bool left_shift = false, right_shift = false, caps = false, fn = false;
     input_event event{};
-    while (fd >= 0 && read(fd, &event, sizeof(event)) == sizeof(event)) {
+    ssize_t received = -1;
+    while (fd >= 0 && (received = read(fd, &event, sizeof(event))) == sizeof(event)) {
         if (event.type != EV_KEY) continue;
-        if (filter && filter(event.code, event.value)) continue;
+        if (filter && filter(event.code, event.value)) { backspace_repeat.cancel(); continue; }
+        if (event.value == 1 && event.code != KEY_BACKSPACE) backspace_repeat.cancel();
+        if (event.code == KEY_BACKSPACE) {
+            if (event.value == 0) backspace_repeat.cancel();
+            else if (event.value == 1 && backspace_repeat.press(input_millis())) key(Key::Backspace);
+            continue;
+        }
         if (event.code == KEY_ESC) {
             if (!handle_escape(event.value, key)) return false;
             continue;
@@ -226,11 +254,16 @@ bool poll_input(const KeyHandler& key, const TextHandler& text, const InputFilte
         case KEY_PAGEDOWN: if (event.value == 1) key(Key::ChatBottom); break;
         case KEY_HOME: if (event.value == 1) key(Key::DraftStart); break;
         case KEY_END: if (event.value == 1) key(Key::DraftEnd); break;
-        case KEY_BACKSPACE: key(Key::Backspace); break;
         case KEY_TAB: if (event.value == 1) key(Key::Tab); break;
         default:
             if (char c = character(event.code, left_shift || right_shift, caps, device.cardputer)) text(std::string(1, c));
         }
+    }
+    if (fd < 0 || received == 0 || (received < 0 && errno != EAGAIN && errno != EINTR))
+        backspace_repeat.cancel();
+    if (backspace_repeat.poll(input_millis())) {
+        if (filter && filter(KEY_BACKSPACE, 2)) backspace_repeat.cancel();
+        else key(Key::Backspace);
     }
     return !escape_expired();
 }

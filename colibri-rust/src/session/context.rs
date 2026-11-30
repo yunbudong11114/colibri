@@ -1,14 +1,12 @@
 //! Context snapshots, bounded recovery checkpoints, usage budgets and compaction.
-use super::{AgentSession, CompactError, UsageAnchor, SYSTEM_PROMPT};
+use super::{AgentSession, CompactError};
 use crate::context::{
-    append_summary, compact_prompt_message, estimate_completion_input_tokens,
-    estimate_model_input_tokens, format_model_summary, summarize_messages, summary_context,
-    COMPACT_SYSTEM_PROMPT,
+    append_summary, compact_prompt_message, estimate_model_input_tokens, format_model_summary,
+    summarize_messages, COMPACT_SYSTEM_PROMPT,
 };
 use crate::messages::{Message, ModelLimits};
 use crate::model_history::MAX_SNAPSHOT_HISTORY_BYTES;
 use crate::model_history::{ContextUpdate, ModelHistory};
-use std::hash::{DefaultHasher, Hash, Hasher};
 
 impl AgentSession {
     pub(super) fn sync_runtime_context(
@@ -56,11 +54,11 @@ impl AgentSession {
         };
         self.write_transcript("runtime_context", serde_json::json!({"update": &update}));
         self.context_updates.push(update);
-        self.usage_anchor = None;
     }
 
     pub(super) fn history_snapshot(&self) -> ModelHistory {
         ModelHistory {
+            last_usage: self.usage_anchor.clone(),
             messages: self.messages.clone(),
             summary: self.summary.clone(),
             context_updates: self.context_updates.clone(),
@@ -82,6 +80,9 @@ impl AgentSession {
         self.history_loaded = true;
         if let Some(loader) = self.history_loader.take() {
             let history = loader();
+            self.usage_anchor = history
+                .last_usage
+                .filter(|u| u.model_key == self.usage_model_key());
             let offset = self.messages.len();
             self.messages.extend(history.messages);
             if self.summary.is_empty() {
@@ -93,70 +94,36 @@ impl AgentSession {
                     update
                 }));
         }
+        self.notify_context_meter();
         self.write_model_checkpoint("model_seed", serde_json::json!({}));
-    }
-
-    pub(super) fn context_memory_exceeded(&self, tools: &[serde_json::Value]) -> bool {
-        self.config
-            .session
-            .max_context_memory_mib
-            .is_some_and(|mib| {
-                let bytes = estimate_completion_input_tokens(&self.messages, SYSTEM_PROMPT, tools)
-                    .saturating_mul(4)
-                    .saturating_add(self.summary.len())
-                    .saturating_add(crate::model_history::context_bytes(&self.context_updates));
-                bytes >= mib.saturating_mul(1024 * 1024)
-            })
     }
 
     pub(super) fn model_messages(&self) -> Vec<Message> {
         crate::model_history::assemble(&self.messages, &self.summary, &self.context_updates)
     }
 
-    pub(super) fn estimate_completion_input_tokens(&self, tools: &[serde_json::Value]) -> usize {
-        let fingerprint = self.completion_prefix_fingerprint(tools);
-        if let Some(anchor) = &self.usage_anchor {
-            if anchor.prefix_fingerprint == fingerprint
-                && anchor.message_count <= self.messages.len()
-            {
-                return anchor
-                    .total_tokens
-                    .saturating_add(estimate_model_input_tokens(
-                        &self.messages[anchor.message_count..],
-                    ));
-            }
-        }
-        estimate_completion_input_tokens(&self.model_messages(), SYSTEM_PROMPT, tools)
-    }
-
-    pub(super) fn compact_for_completion_if_needed(&mut self, tools: &[serde_json::Value]) {
+    pub(super) fn compact_for_completion_if_needed(&mut self, _tools: &[serde_json::Value]) {
         if crate::model_history::context_bytes(&self.context_updates) > MAX_SNAPSHOT_HISTORY_BYTES {
-            if !self.compact_now("runtime_context_budget") {
-                if let Some(mut latest) = self.context_updates.pop() {
-                    latest.before_message = 0;
-                    self.context_updates.clear();
-                    self.context_updates.push(latest);
-                    self.usage_anchor = None;
-                    self.write_transcript(
-                        "runtime_context_rebased",
-                        serde_json::json!({"updates": &self.context_updates}),
-                    );
-                }
+            if let Some(mut latest) = self.context_updates.pop() {
+                latest.before_message = 0;
+                self.context_updates.clear();
+                self.context_updates.push(latest);
+                self.usage_anchor = None;
+                self.write_transcript(
+                    "runtime_context_rebased",
+                    serde_json::json!({"updates": &self.context_updates}),
+                );
+                self.write_transcript("context_usage", serde_json::json!({"usage":null}));
+                self.notify_context_meter();
             }
         }
-        let token_threshold = self.compaction_token_threshold();
-        let memory_pressure = self.context_memory_exceeded(tools);
-        let should_compact = memory_pressure
-            || (token_threshold > 0
-                && self.estimate_completion_input_tokens(tools) >= token_threshold);
-        if !should_compact || self.messages.is_empty() {
-            return;
+        let threshold = self.compaction_token_threshold();
+        if self.usage_anchor.as_ref().is_some_and(|usage| {
+            usage.model_key == self.usage_model_key() && usage.total_tokens >= threshold
+        }) && !self.messages.is_empty()
+        {
+            self.compact_now("threshold");
         }
-        self.compact_now(if memory_pressure {
-            "memory_budget"
-        } else {
-            "threshold"
-        });
     }
 
     pub(super) fn compact_now(&mut self, reason: &str) -> bool {
@@ -205,6 +172,7 @@ impl AgentSession {
             self.context_updates.push(latest);
         }
         self.usage_anchor = None;
+        self.notify_context_meter();
         self.write_model_checkpoint(
             "context_compact",
             serde_json::json!({
@@ -225,46 +193,54 @@ impl AgentSession {
     }
 
     pub(super) fn compaction_token_threshold(&self) -> usize {
-        self.request_capabilities.compaction_threshold()
+        let budget = if self.config.session.input_context_tokens > 0 {
+            self.config.session.input_context_tokens
+        } else {
+            self.request_capabilities.context_window
+        };
+        let threshold = (budget.saturating_mul(4) / 5).max(1);
+        if self.request_capabilities.source == "fallback" {
+            threshold
+        } else {
+            threshold.min(self.request_capabilities.compaction_threshold())
+        }
     }
 
-    pub(super) fn completion_prefix_fingerprint(&self, tools: &[serde_json::Value]) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        self.config.model.provider.hash(&mut hasher);
-        self.config.model.base_url.hash(&mut hasher);
-        self.config.model.model.hash(&mut hasher);
-        SYSTEM_PROMPT.hash(&mut hasher);
-        summary_context(&self.summary).hash(&mut hasher);
-        for update in &self.context_updates {
-            update.before_message.hash(&mut hasher);
-            update.text.hash(&mut hasher);
-        }
-        hash_tool_schemas(tools, &mut hasher);
-        hasher.finish()
+    pub(super) fn usage_model_key(&self) -> String {
+        crate::context_meter::model_key(&self.config.model)
     }
 
     pub(super) fn update_usage_anchor(
         &mut self,
         response: &crate::messages::ModelResponse,
-        tools: &[serde_json::Value],
+        _tools: &[serde_json::Value],
     ) {
         let Some(usage) = &response.usage else {
+            self.usage_anchor = None;
+            self.write_transcript("context_usage", serde_json::json!({"usage":null}));
+            self.notify_context_meter();
             return;
         };
-        if usage.total_tokens == 0 {
+        let total = usage
+            .input_tokens
+            .saturating_add(usage.cache_read_tokens)
+            .saturating_add(usage.cache_write_tokens)
+            .saturating_add(usage.output_tokens);
+        if total == 0 {
+            self.usage_anchor = None;
+            self.write_transcript("context_usage", serde_json::json!({"usage":null}));
+            self.notify_context_meter();
             return;
         }
-        self.usage_anchor = Some(UsageAnchor {
-            total_tokens: usage
-                .input_tokens
-                .saturating_add(usage.cache_read_tokens)
-                .saturating_add(usage.cache_write_tokens)
-                .saturating_add(self.messages.last().map_or(0, |message| {
-                    estimate_model_input_tokens(std::slice::from_ref(message))
-                })),
-            message_count: self.messages.len(),
-            prefix_fingerprint: self.completion_prefix_fingerprint(tools),
+        self.usage_anchor = Some(crate::model_history::ContextUsage {
+            total_tokens: total,
+            model_key: self.usage_model_key(),
         });
+        self.write_transcript(
+            "context_usage",
+            serde_json::json!({"usage":self.usage_anchor}),
+        );
+        self.notify_context_meter();
     }
 
     pub(super) fn compact_messages(&mut self, messages: &[Message]) -> (String, String) {
@@ -324,38 +300,5 @@ impl AgentSession {
             ));
         }
         Ok(addition)
-    }
-}
-
-fn hash_tool_schemas(tools: &[serde_json::Value], hasher: &mut impl Hasher) {
-    struct Sink<'a, H>(&'a mut H);
-    impl<H: Hasher> std::io::Write for Sink<'_, H> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.write(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let _ = serde_json::to_writer(Sink(hasher), tools);
-    // str::hash appends a delimiter after the UTF-8 bytes.
-    hasher.write_u8(0xff);
-}
-#[cfg(test)]
-mod fingerprint_tests {
-    use super::*;
-    #[test]
-    fn streaming_fingerprint_matches_string_hash() {
-        for tools in [
-            vec![],
-            vec![serde_json::json!({"中文":"quoted\\text", "array":[true,42,null]})],
-        ] {
-            let mut expected = DefaultHasher::new();
-            serde_json::to_string(&tools).unwrap().hash(&mut expected);
-            let mut actual = DefaultHasher::new();
-            hash_tool_schemas(&tools, &mut actual);
-            assert_eq!(expected.finish(), actual.finish());
-        }
     }
 }

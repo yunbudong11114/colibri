@@ -117,6 +117,9 @@ fn cached_caps(
     record: Option<&Record>,
     source: &'static str,
 ) -> ModelCapabilities {
+    if crate::model_catalog::configured(config).is_some() {
+        return model_capabilities::resolve(config);
+    }
     let Some(record) = record
         .filter(|record| record.context_window.is_some() || record.max_output_tokens.is_some())
     else {
@@ -249,6 +252,9 @@ fn wait_for_metadata<'a>(
 
 /// First use waits at most the metadata timeout. Stale success is returned while refreshing.
 pub fn resolve_online(config: &ModelConfig, home: &Path) -> ModelCapabilities {
+    if crate::model_catalog::configured(config).is_some() {
+        return model_capabilities::resolve(config);
+    }
     let Some((url, path)) = location(config, home) else {
         return model_capabilities::resolve(config);
     };
@@ -638,7 +644,7 @@ mod tests {
         fixture.mode.store(5, Ordering::Release);
         let started = std::time::Instant::now();
         let caps = resolve_online(&fixture.config(), &fixture.home);
-        assert_eq!(caps.context_window, 48_000);
+        assert_eq!(caps.context_window, 65_536);
         assert!(started.elapsed() < Duration::from_secs(6));
     }
 
@@ -649,7 +655,7 @@ mod tests {
             let fixture = Fixture::new();
             fixture.mode.store(mode, Ordering::Release);
             let caps = resolve_online(&fixture.config(), &fixture.home);
-            assert_eq!(caps.context_window, 48_000);
+            assert_eq!(caps.context_window, 65_536);
             assert_eq!(caps.source, "fallback");
             assert_eq!(fixture.hits.load(Ordering::Acquire), 1);
         }

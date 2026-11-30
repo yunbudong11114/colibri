@@ -30,9 +30,8 @@ timeout_seconds = 60
 max_image_bytes = 4194304
 
 [session]
-# 可选上下文内存预算，单位 MiB；省略或 0 不额外限制。
-# max_context_memory_mib = 10
-# 单次用户请求内允许的最大工具调用轮数。
+# 通用 token 预算，达到80%压缩；0使用模型容量，未知模型兜底65536。
+input_context_tokens = 0
 # REPL 空闲自动退出是否启用。
 idle_exit_enabled = false
 # REPL 空闲自动退出等待秒数。

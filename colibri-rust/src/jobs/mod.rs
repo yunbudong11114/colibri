@@ -73,6 +73,11 @@ pub(crate) fn start(a: &BTreeMap<String, String>, c: &ToolContext) -> ToolResult
         if command.len() > 65536 {
             return Err("Command exceeds 64 KiB".into());
         }
+        if a.get("description")
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            return Err("Background commands require description: describe the concrete action and target, e.g. 下载 Kiwix 运行依赖. Resubmit with description; no command was started.".into());
+        }
         let timeout = a
             .get("timeout_seconds")
             .map(|s| s.parse::<f64>())

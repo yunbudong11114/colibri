@@ -110,6 +110,7 @@ fn recovery_preserves_wire_prefix_beyond_all_display_limits() {
     }
     let history = ModelHistory {
         messages,
+        last_usage: None,
         summary: "retained summary".into(),
         context_updates: vec![ContextUpdate {
             before_message: 17,

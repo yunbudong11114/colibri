@@ -667,8 +667,8 @@ fn diagnostics(config: &AgentConfig, config_path: Option<&PathBuf>) -> Vec<Strin
                 .unwrap_or_else(|| "unknown".to_string())
         ),
         format!(
-            "compaction=auto input_context_tokens={} max_output_tokens={} capacity_source={}",
-            capabilities.context_window, capabilities.max_output_tokens, capabilities.source
+            "compaction=auto input_context_tokens={} model_context_window={} max_output_tokens={} capacity_source={}",
+            if config.session.input_context_tokens>0 {config.session.input_context_tokens} else {capabilities.context_window}, capabilities.context_window, capabilities.max_output_tokens, capabilities.source
         ),
     ]
 }

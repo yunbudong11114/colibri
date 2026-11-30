@@ -110,14 +110,15 @@ fn build_tool_specs(enabled: &[String]) -> Vec<serde_json::Value> {
     #[cfg(unix)]
     if has("files") {
         for (name,description,extra) in [
-            ("config.describe", "Before configuring MCP, read its actual local path, supported format, fields and safe edit/validation workflow. Does not reveal credentials.", None),
-            ("config.validate", "Validate a candidate MCP document before saving, or the saved file when document is omitted. Does not write or connect.", Some(("document",serde_json::json!({"type":"object"})))),
+            ("config.describe", "Read context budget, model capacities or MCP configuration paths and safe edit/validation workflow. Does not reveal credentials.", None),
+            ("config.validate", "Validate a context, models or MCP document before saving. Does not write or connect.", Some(("document",serde_json::json!({"type":"object"})))),
+            ("config.set", "Save context budget or model capacity catalog after validation. context document: {input_context_tokens: nonnegative integer}; 0 clears override. models document: complete models catalog. Preserves other settings. Not for MCP.", Some(("document",serde_json::json!({"type":"object"})))),
             ("config.check", "After saving MCP configuration, read the saved file, reconnect the named server and verify tools/list. Does not execute MCP tools or require a restart.", Some(("server",serde_json::json!({"type":"string"})))),
         ] {
-            let mut parameters = serde_json::json!({"type":"object","properties":{"section":{"type":"string","enum":["mcp"]}},"required":["section"],"additionalProperties":false});
+            let mut parameters = serde_json::json!({"type":"object","properties":{"section":{"type":"string","enum":["mcp","context","models"]}},"required":["section"],"additionalProperties":false});
             if let Some((key,value)) = extra {
                 parameters["properties"][key] = value;
-                if key == "server" { parameters["required"].as_array_mut().unwrap().push(key.into()); }
+                if key == "server" || name == "config.set" { parameters["required"].as_array_mut().unwrap().push(key.into()); }
             }
             specs.push(openai_tool(name,description,parameters));
         }
@@ -132,7 +133,7 @@ fn build_tool_specs(enabled: &[String]) -> Vec<serde_json::Value> {
         specs.push(openai_tool(
             "shell.run",
             "Run a non-interactive shell command as the current user. For builds/downloads/long commands set background=true and provide a short user-facing description of the purpose, then shell.poll until terminal status. Starting a job is not completion. Set timeout_seconds to cover expected work; cwd optionally overrides the current directory. Combine already-known related checks in one command; do not repeat successful reads. Large foreground output is a bounded preview with redacted archive paths; use files.read ranges/offset_chars or files.search instead of rerunning the command.",
-            serde_json::json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean"},"description":{"type":"string","description":"Short user-facing purpose of this command, without credentials or raw command text."},"cwd":{"type":"string"},"timeout_seconds":{"type":"number","minimum":0.001,"maximum":86400}},"required":["command"]}),
+            serde_json::json!({"type":"object","properties":{"command":{"type":"string"},"background":{"type":"boolean"},"description":{"type":"string","description":"Required when background=true. Name the concrete action and target (e.g. 下载 Kiwix 运行依赖); avoid generic names like 后台任务 or 执行命令. No credentials or raw command text."},"cwd":{"type":"string"},"timeout_seconds":{"type":"number","minimum":0.001,"maximum":86400}},"required":["command"]}),
         ));
     }
     if has("hardware") {
@@ -338,7 +339,7 @@ pub fn run_tool_map(
     }
     let result = match name {
         #[cfg(unix)]
-        "config.describe" | "config.validate" | "config.check" => {
+        "config.describe" | "config.validate" | "config.check" | "config.set" => {
             crate::config_tools::run(name, args, context)
         }
         "files.list" => crate::file_ops::list(args, context),

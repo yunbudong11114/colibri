@@ -26,3 +26,7 @@
 - 最终包已安装到掌机，网关healthy、微信online，测试目录已清理。
 - 已知能力边界：emoji单色，ZWJ组合可能拆分，国旗可能显示字母代码；链接仅下划线显示；表格简化为适配小屏的键值内容。未实现离线语音按需安装。
 - 最终包SHA256：8812fa148a46dc566adffa6fb2a1c1b2927e8aa8f5fb9fccc3f0782631fceafa。
+
+## ADB 部署的显示交接约束
+2026-11-28 实机确认：绕过 APPLaunch 直接 nohup/runuser 启动 /usr/bin/colibri，会使 APPLaunch 与 Colibri 同时运行并打开 /dev/fb0 和键盘设备。启动器不知道外部界面已启动，唤醒后存在画面覆盖及输入冲突。
+部署流程必须通过现有 shutdown 协议退出旧 UI，安装后只重启 Rust gateway；不通过 ADB 直接拉起 framebuffer UI。界面由用户从 APPLaunch 启动，或在确认官方启动入口后通过该入口调用。若此前已经绕过启动器，先关闭该 UI，再通过用户级 APPLaunch.service 重启恢复桌面。此过程不改变默认启动目标、权限或电源设置。

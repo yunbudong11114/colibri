@@ -348,11 +348,11 @@ Important defaults:
 [model]
 max_output_tokens = 16384
 timeout_seconds = 60
-input_context_tokens = 0 # automatic capacity resolution
 max_retries = 2
 retry_backoff_ms = 500
 
 [session]
+input_context_tokens = 0 # model capacity, or 65536 when unknown; compact at 80%
 transcript = true
 
 [tools]
@@ -365,7 +365,7 @@ max_pending_inbound = 8
 max_concurrent_turns = 1
 ```
 
-The shared Rust runtime manages compaction using the resolved model window, effective output reservation, and safety headroom. Older complete turns become a bounded summary while recent turns remain verbatim. Enter `/compact` in chat or REPL to compact manually. Original transcript records remain on disk. Optionally set `session.max_context_memory_mib = 10` to add a 10 MiB context-content budget. Omitted or zero leaves this additional budget disabled. If compaction cannot bring content below an explicitly configured budget, the current request returns a capacity error before constructing the model message copy. This content estimate includes history, tool arguments, summary, Memory, skill catalog, and tool definitions. Process RSS, UI, voice models, and tool subprocess memory incur additional costs.
+The shared Rust runtime checks the last successful API response's actual input (including normalized cache tokens) plus output before every model request, including tool loops. It compacts at 80% of `session.input_context_tokens`; omitted or zero uses the resolved model capacity, with a 65,536-token fallback. Known model output reservations and safety headroom still cap the threshold. Newly appended messages are not estimated for this decision. Missing usage stays unmeasured; context-overflow errors have one compact-and-retry recovery attempt. Manual `/compact` remains available, and original transcripts remain on disk. The old memory budget and `[model].input_context_tokens` fields are rejected, without migration logic.
 
 ## Transcripts
 
@@ -409,7 +409,7 @@ deploy/systemd/colibri-gateway.service
 For gateway boot autostart, use `colibri-gateway.service` with foreground `gateway run` (not `gateway start`).  
 The Weixin channel does not listen on a local port; outbound HTTPS plus a configured `channels.weixin.token` is enough under systemd.
 
-Model capacity is resolved from the configured service’s model metadata on first use, with a five-second wait limit. A credential-scoped cache lasts ten minutes and refreshes in the background on later use; successful values persist across restarts. Discovered limits stay in the capability cache and request snapshots, separate from user configuration and App settings. Missing metadata falls back to the bundled catalog or a conservative 48,000-token window. Custom deployments can optionally set `model.input_context_tokens` as an override. Diagnostics reads cached capacity without a network request.
+Model capacities can be edited without rebuilding in `models.json` next to `config.toml`. Entries match exact normalized API base URLs and model IDs, with `context_window` and optional `max_output_tokens`. User entries take priority over API metadata, followed by the bundled JSON template and the 65,536-token fallback. API metadata has a credential-scoped ten-minute cache and background refresh. App model settings edit the current model's capacity; App history/context settings edit the separate generic budget. `config.describe`, `config.validate`, and `config.set` support `section=context` and `section=models`, preserving unrelated configuration and credentials. Current capacities are reread for the next model request. Diagnostics reads cached metadata without a network request.
 
 ### Runtime context and model-history recovery
 

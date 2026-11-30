@@ -10,7 +10,7 @@ pub struct ModelConfig {
     pub api_key: String,
     pub timeout_seconds: u64,
     pub max_output_tokens: usize,
-    pub input_context_tokens: usize,
+    pub catalog_path: PathBuf,
     pub max_retries: usize,
     pub retry_backoff_ms: u64,
 }
@@ -26,7 +26,7 @@ pub struct VisionConfig {
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
-    pub max_context_memory_mib: Option<usize>,
+    pub input_context_tokens: usize,
     pub idle_exit_enabled: bool,
     pub idle_exit_seconds: u64,
     pub transcript: bool,
@@ -103,6 +103,7 @@ pub struct WeixinChannelConfig {
 
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
+    pub config_path: PathBuf,
     pub model: ModelConfig,
     pub vision: VisionConfig,
     pub session: SessionConfig,
@@ -120,6 +121,7 @@ pub struct AgentConfig {
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
+            config_path: default_config_path(),
             model: ModelConfig {
                 provider: "fake".to_string(),
                 base_url: "https://api.openai.com/v1".to_string(),
@@ -127,7 +129,7 @@ impl Default for AgentConfig {
                 api_key: String::new(),
                 timeout_seconds: 60,
                 max_output_tokens: 16384,
-                input_context_tokens: 0,
+                catalog_path: colibri_home().join("models.json"),
                 max_retries: 2,
                 retry_backoff_ms: 500,
             },
@@ -139,7 +141,7 @@ impl Default for AgentConfig {
                 max_image_bytes: 4 * 1024 * 1024,
             },
             session: SessionConfig {
-                max_context_memory_mib: None,
+                input_context_tokens: 0,
                 idle_exit_enabled: false,
                 idle_exit_seconds: 300,
                 transcript: true,
@@ -218,6 +220,7 @@ impl AgentConfig {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let mut config = Self::user_defaults();
+                config.set_paths(&path)?;
                 config.sync_enabled_tools();
                 config.load_mcp(&path, &toml::Value::Table(Default::default()))?;
                 return Ok(config);
@@ -234,9 +237,16 @@ impl AgentConfig {
         let value = text
             .parse::<toml::Value>()
             .map_err(|error| format!("failed to parse config {}: {}", path.display(), error))?;
+        config.set_paths(&path)?;
         apply_toml_value(&mut config, &value)?;
         config.load_mcp(&path, &value)?;
         Ok(config)
+    }
+    pub(crate) fn set_paths(&mut self, path: &Path) -> Result<(), String> {
+        self.config_path = path.to_path_buf();
+        self.model.catalog_path = path.parent().unwrap_or(Path::new(".")).join("models.json");
+        crate::model_catalog::read(&self.model.catalog_path)?;
+        Ok(())
     }
     pub(crate) fn load_mcp(
         &mut self,
@@ -359,9 +369,6 @@ pub(crate) fn apply_toml_value(
         if let Some(value) = get_usize(table, "max_output_tokens") {
             config.model.max_output_tokens = value;
         }
-        if let Some(value) = get_usize(table, "input_context_tokens") {
-            config.model.input_context_tokens = value;
-        }
         if let Some(value) = get_usize(table, "max_retries") {
             config.model.max_retries = value;
         }
@@ -387,15 +394,11 @@ pub(crate) fn apply_toml_value(
         }
     }
     if let Some(table) = value.get("session") {
-        if let Some(raw) = table.get("max_context_memory_mib") {
-            let mib = raw
+        if let Some(raw) = table.get("input_context_tokens") {
+            config.session.input_context_tokens = raw
                 .as_integer()
                 .and_then(|n| usize::try_from(n).ok())
-                .ok_or("session.max_context_memory_mib must be a nonnegative integer")?;
-            if mib.checked_mul(1024 * 1024).is_none() {
-                return Err("session.max_context_memory_mib is too large".into());
-            }
-            config.session.max_context_memory_mib = (mib > 0).then_some(mib);
+                .ok_or("session.input_context_tokens must be a nonnegative integer")?;
         }
         if let Some(value) = get_bool(table, "idle_exit_enabled") {
             config.session.idle_exit_enabled = value;
@@ -643,7 +646,6 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
             "api_key",
             "timeout_seconds",
             "max_output_tokens",
-            "input_context_tokens",
             "max_retries",
             "retry_backoff_ms",
         ],
@@ -663,7 +665,7 @@ fn validate_config_fields(value: &toml::Value) -> Result<(), String> {
         value,
         "session",
         &[
-            "max_context_memory_mib",
+            "input_context_tokens",
             "idle_exit_enabled",
             "idle_exit_seconds",
             "transcript",
@@ -873,4 +875,40 @@ fn hardware_path_is_allowed(path: &Path) -> bool {
         && !path
             .components()
             .any(|component| matches!(component, Component::ParentDir))
+}
+
+pub(crate) fn set_context_tokens(path: &Path, value: usize) -> Result<(), String> {
+    if value > i64::MAX as usize {
+        return Err("token budget is too large".into());
+    }
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let _lock = crate::config_io::lock(&parent.join("settings.lock")).map_err(|e| e.to_string())?;
+    let original = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut document: toml_edit::DocumentMut =
+        original.parse().map_err(|_| "config.toml format invalid")?;
+    if value == 0 {
+        if let Some(table) = document
+            .get_mut("session")
+            .and_then(|t| t.as_table_like_mut())
+        {
+            table.remove("input_context_tokens");
+        }
+    } else {
+        if !document.contains_key("session") {
+            document["session"] = toml_edit::Item::Table(toml_edit::Table::new());
+        }
+        document["session"]["input_context_tokens"] = toml_edit::value(value as i64);
+    }
+    let candidate = document.to_string();
+    let parsed: toml::Value = candidate
+        .parse()
+        .map_err(|_| "config.toml format invalid")?;
+    let mut config = AgentConfig::user_defaults();
+    apply_toml_value(&mut config, &parsed)?;
+    crate::config_io::atomic_write(path, candidate.as_bytes()).map_err(|e| e.to_string())
 }

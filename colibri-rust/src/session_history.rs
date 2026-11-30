@@ -56,6 +56,7 @@ impl TranscriptHistoryLoader {
                     | "runtime_context"
                     | "runtime_context_rebased"
                     | "context_compact"
+                    | "context_usage"
             ) {
                 continue;
             }
@@ -145,6 +146,7 @@ fn replay_model_history(
                 | "runtime_context"
                 | "runtime_context_rebased"
                 | "context_compact"
+                | "context_usage"
         ) {
             continue;
         }
@@ -152,6 +154,9 @@ fn replay_model_history(
             continue;
         }
         match kind {
+            "context_usage" => {
+                history.last_usage = serde_json::from_value(payload["usage"].clone()).ok();
+            }
             "model_seed" | "context_compact" => {
                 if let Ok(checkpoint) =
                     serde_json::from_value::<ModelHistory>(payload["history"].clone())
@@ -161,6 +166,7 @@ fn replay_model_history(
                     let kept = payload["kept_messages"].as_u64().unwrap_or(0) as usize;
                     let start = history.messages.len().saturating_sub(kept);
                     history.retain_from(start);
+                    history.last_usage = None;
                     history.summary = payload["summary"].as_str().unwrap_or_default().to_string();
                 }
             }

@@ -60,3 +60,7 @@ mod hardware_tools;
 
 #[cfg(unix)]
 pub mod voice_assets;
+
+pub mod model_catalog;
+
+mod context_meter;

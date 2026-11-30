@@ -10,7 +10,7 @@ inline const nlohmann::json SettingLabels{
     {"vision.model", "视觉模型名称"}, {"vision.base_url", "视觉 API 地址"},
     {"vision.api_key", "视觉 API 密钥"}, {"vision.timeout_seconds", "超时（秒）"},
     {"vision.max_image_bytes", "图片上限（字节）"},
-    {"session.max_context_memory_mib", "上下文内存上限（MiB）"},
+    {"session.input_context_tokens", "上下文预算（token）"},
     {"session.transcript", "历史 · 保存记录"}, {"session.restore_transcript", "历史 · 启动恢复"},
     {"session.transcript_retention_days", "历史 · 保留天数"},
     {"session.transcript_max_total_bytes", "历史 · 容量（字节）"},

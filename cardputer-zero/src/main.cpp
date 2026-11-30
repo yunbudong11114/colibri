@@ -52,6 +52,9 @@ using namespace colibri_ui;
 namespace {
 constexpr int Width = 320;
 constexpr int Height = 170;
+constexpr int ComposerY = 140;
+constexpr int ComposerHeight = 24;
+constexpr int ContextRingSize = 14;
 constexpr int PageSize = 6;
 constexpr int ChatWidth = 290;
 constexpr int CodePadding = 2;
@@ -60,7 +63,7 @@ constexpr std::size_t MaxSpelling = 64;
 enum class Screen { Task, Chat, Menu, HelpMenu, Help, Settings, Fields, ModelMode, Providers, ModelForm, Edit, MemoryFiles, MemoryTopics, MemoryView, CatalogMenu, CatalogList, CatalogItem };
 
 const std::vector<std::string> MemoryFiles{"SOUL.md", "USER.md", "MEMORY.md", "INDEX.md"};
-const std::vector<std::string> ModelModes{"服务商预设", "自定义连接"};
+const std::vector<std::string> ModelModes{"服务商预设", "自定义连接", "当前模型窗口"};
 
 struct ProviderPreset {
     const char* name;
@@ -249,8 +252,8 @@ public:
             lv_obj_set_style_border_width(row, 2, 0);
             menu_rows_[i] = row;
         }
-        constexpr int composer_y = 125;
-        constexpr int composer_height = 24;
+        constexpr int composer_y = ComposerY;
+        constexpr int composer_height = ComposerHeight;
         const int composer_padding = std::max(0, (composer_height - static_cast<int>(normal->line_height)) / 2);
         composer_ = label(root, 7, composer_y, 306);
         lv_obj_set_height(composer_, composer_height);
@@ -267,6 +270,25 @@ public:
         }
         status_ = label(root, 268, composer_y + composer_padding, 37);
         lv_obj_set_style_text_align(status_, LV_TEXT_ALIGN_RIGHT, 0);
+        context_ring_ = lv_arc_create(root);
+        lv_obj_set_size(context_ring_, ContextRingSize, ContextRingSize);
+        lv_obj_set_pos(context_ring_, 291, composer_y + (composer_height - ContextRingSize) / 2);
+        lv_arc_set_bg_angles(context_ring_, 0, 360);
+        lv_arc_set_rotation(context_ring_, 270);
+        lv_arc_set_range(context_ring_, 0, 1000);
+        lv_arc_set_value(context_ring_, 0);
+        lv_obj_remove_flag(context_ring_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_style(context_ring_, nullptr, LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(context_ring_, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(context_ring_, 0, 0);
+        lv_obj_set_style_pad_all(context_ring_, 0, 0);
+        lv_obj_set_style_arc_width(context_ring_, 2, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(context_ring_, 2, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(context_ring_, lv_color_hex(colibri_ui::theme::Muted), LV_PART_MAIN);
+        lv_obj_set_style_arc_opa(context_ring_, 65, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(context_ring_, lv_color_hex(colibri_ui::theme::Accent), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(context_ring_, LV_OPA_TRANSP, LV_PART_INDICATOR);
+        lv_obj_add_flag(context_ring_, LV_OBJ_FLAG_HIDDEN);
         voice_time_ = label(root, 220, composer_y + composer_padding, 85);
         lv_obj_set_style_text_align(voice_time_, LV_TEXT_ALIGN_RIGHT, 0);
         candidates_ = label(root, 15, 124, 290);
@@ -330,6 +352,7 @@ public:
         }
         lv_obj_add_flag(confirmation_, LV_OBJ_FLAG_HIDDEN);
         send({{"type", "model_status"}}, "检查配置");
+        try { worker_.send({{"type", "context_status"}}); } catch (const std::exception&) {}
         refresh();
     }
 
@@ -377,6 +400,20 @@ public:
         return composer_activity(text_input_screen(), transcribing_, recording_, transcribing_ ? "正在转写" : "");
     }
 
+    int composer_item_y(int item_height) const {
+        return ComposerY + std::max(0, (ComposerHeight - item_height) / 2);
+    }
+
+    int composer_text_y(const lv_font_t* font, uint32_t reference = 0x4e2d) const {
+        lv_font_glyph_dsc_t glyph{};
+        if (!lv_font_get_glyph_dsc(font, &glyph, reference, 0) || glyph.box_h == 0)
+            return composer_item_y(font->line_height);
+        // Match LVGL's glyph placement, rather than centering the font's line box.
+        const int glyph_top = static_cast<int>(font->line_height) - font->base_line -
+                              static_cast<int>(glyph.box_h) - glyph.ofs_y;
+        return std::max(ComposerY, composer_item_y(glyph.box_h) - glyph_top);
+    }
+
     void update_composer_animation() {
         if (agent_busy_ && screen_ == Screen::Chat) {
             lv_point_t measured{};
@@ -395,10 +432,9 @@ public:
             lv_text_get_size(&measured, caption.c_str(), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             const int start = lv_obj_get_x(composer_) +
                 lv_obj_get_style_pad_left(composer_, LV_PART_MAIN) + measured.x;
-            const int center = lv_obj_get_y(composer_) + lv_obj_get_height(composer_) / 2;
             for (unsigned i = 0; i < 3; ++i) {
                 const auto dot = activity_dot(state, lv_tick_get(), i);
-                lv_obj_set_pos(voice_bars_[i], start + 5 * i, center - 1 + dot.offset_y);
+                lv_obj_set_pos(voice_bars_[i], start + 5 * i, composer_item_y(3) + dot.offset_y);
                 lv_obj_set_size(voice_bars_[i], 3, 3);
                 lv_obj_set_style_bg_opa(voice_bars_[i], dot.opacity, 0);
             }
@@ -414,7 +450,7 @@ public:
                 lv_obj_set_x(voice_bars_[i], 84 + 5 * i);
                 lv_obj_set_size(voice_bars_[i], 3, h);
                 lv_obj_set_style_bg_opa(voice_bars_[i], LV_OPA_COVER, 0);
-                lv_obj_set_y(voice_bars_[i], lv_obj_get_y(composer_) + 12 - h / 2);
+                lv_obj_set_y(voice_bars_[i], composer_item_y(h));
             }
             voice_phase_ = phase;
         }
@@ -427,6 +463,21 @@ public:
     void receive(const json& event) {
         const auto type = event.value("type", "");
         const auto text = event.value("text", "");
+        if (type == "context_meter") {
+            const auto nonnegative = [&](const char* key)->std::optional<uint64_t> {
+                auto value=event.find(key);
+                if(value==event.end()) return std::nullopt;
+                if(value->is_number_unsigned()) return value->get<uint64_t>();
+                if(value->is_number_integer() && value->get<int64_t>()>=0) return static_cast<uint64_t>(value->get<int64_t>());
+                return std::nullopt;
+            };
+            const auto used=nonnegative("used_tokens"), budget=nonnegative("budget_tokens");
+            const bool measured=event.value("measured",false) && used && budget && *budget>0;
+            const auto value=measured ? static_cast<int32_t>(std::clamp(1000.0L * *used / *budget, 0.0L, 1000.0L)) : 0;
+            lv_arc_set_value(context_ring_, value);
+            lv_obj_set_style_arc_opa(context_ring_, measured && value>0 ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_INDICATOR);
+            return;
+        }
         if (type == "pinyin") {
             if (event.value("spelling", "") == spelling_) {
                 choices_.clear();
@@ -715,15 +766,17 @@ public:
         } else if (key == Key::Tab && text_input_screen()) {
             chinese_ = !chinese_;
             clear_pinyin();
-        } else if (key == Key::Backspace) {
+        } else if (key == Key::Backspace && text_input_screen()) {
             if (!spelling_.empty()) {
                 spelling_.pop_back();
+                if (screen_ == Screen::Chat) draft_backfill_ = true;
                 query_pinyin();
             } else if (screen_ == Screen::Edit) erase_last(edited_);
             else if (draft_cursor_ > 0) {
                 const auto previous = utf8_previous(draft_, draft_cursor_);
                 draft_.erase(previous, draft_cursor_ - previous);
                 draft_cursor_ = previous;
+                draft_backfill_ = true;
             }
         } else if (key == Key::Enter) {
             if (!spelling_.empty()) commit_spelling();
@@ -858,6 +911,7 @@ private:
     WorkerLink& worker_;
     Screen screen_ = Screen::Chat, edit_parent_ = Screen::Fields, model_parent_ = Screen::ModelMode;
     lv_obj_t *title_, *status_, *panel_, *body_, *composer_, *candidates_;
+    lv_obj_t *context_ring_ = nullptr;
     lv_obj_t *chat_thread_, *chat_hint_;
     lv_obj_t *activity_message_ = nullptr, *activity_label_ = nullptr;
     std::array<lv_obj_t*,3> activity_dots_{};
@@ -916,6 +970,7 @@ private:
     bool splash_visible_ = true;
     std::string draft_, edited_, error_, status_text_, spelling_, model_hint_;
     std::size_t draft_cursor_ = 0, draft_view_start_ = 0;
+    bool draft_backfill_ = false;
     json fields_ = json::array(), group_fields_ = json::array(), edit_field_, model_key_;
     std::string model_url_, model_id_, model_title_;
     std::string initial_model_url_, initial_model_id_;
@@ -1256,6 +1311,7 @@ private:
     }
 
     void request_history(const std::string& direction) {
+        if (direction == "last") { try { worker_.send({{"type", "context_status"}}); } catch (const std::exception&) {} }
         if (closing_) return;
         if (history_loading_) { history_pending_ = direction; return; }
         history_loading_ = true;
@@ -1386,9 +1442,9 @@ private:
                 const auto key = field.value("key", "");
                 auto label = SettingLabels.value(key, "");
                 if (key == "memory.enabled") label += field.value("value", "") == "true" ? " · 开" : " · 关";
-                if (key == "session.max_context_memory_mib") {
+                if (key == "session.input_context_tokens") {
                     const auto value = field.value("value", "0");
-                    label += value == "0" ? " · 未设置" : " · " + value;
+                    label += value == "0" ? " · 自动" : " · " + value;
                 }
                 rows.push_back(std::move(label));
             }
@@ -1501,7 +1557,8 @@ private:
             if (selection_ == 0) {
                 screen_ = Screen::Providers;
                 selection_ = 0;
-            } else open_model_form(nullptr);
+            } else if (selection_ == 1) open_model_form(nullptr);
+            else open_editor({{"key","model.context_window"},{"label","当前模型窗口（token）"},{"value",saved_model("model.context_window")}});
             break;
         case Screen::Providers:
             preset_ = selection_;
@@ -1591,7 +1648,9 @@ private:
     }
 
     std::string draft_preview() {
-        if (draft_.empty() && spelling_.empty()) return "> 输入消息";
+        const bool backfill = draft_backfill_;
+        draft_backfill_ = false;
+        if (draft_.empty() && spelling_.empty()) return "输入消息";
         std::string line = draft_;
         for (auto& ch : line) {
             if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
@@ -1603,7 +1662,7 @@ private:
                              0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
             return size.x <= 244;
         };
-        auto prefix = [&]() { return draft_view_start_ ? "> …" : "> "; };
+        auto prefix = [&]() { return draft_view_start_ ? "…" : ""; };
         draft_view_start_ = std::min(draft_cursor_, draft_view_start_);
         while (draft_cursor_ - draft_view_start_ > 180)
             draft_view_start_ = utf8_end(line, draft_view_start_);
@@ -1611,6 +1670,23 @@ private:
         while (!fits(preview) && draft_view_start_ < draft_cursor_) {
             draft_view_start_ = utf8_end(line, draft_view_start_);
             preview = prefix() + line.substr(draft_view_start_, draft_cursor_ - draft_view_start_) + cursor;
+        }
+        if (backfill) {
+            // Only deletion expands the left window; preserve existing cursor navigation.
+            if (draft_cursor_ <= 180 && fits(line.substr(0, draft_cursor_) + cursor)) {
+                draft_view_start_ = 0;
+                preview = line.substr(0, draft_cursor_) + cursor;
+            } else {
+                while (draft_view_start_ > 0) {
+                    const auto previous = utf8_previous(line, draft_view_start_);
+                    if (draft_cursor_ - previous > 180) break;
+                    auto expanded = std::string(previous ? "…" : "") +
+                        line.substr(previous, draft_cursor_ - previous) + cursor;
+                    if (!fits(expanded)) break;
+                    draft_view_start_ = previous;
+                    preview = std::move(expanded);
+                }
+            }
         }
         for (auto end = draft_cursor_; end < line.size();) {
             const auto next = utf8_end(line, end);
@@ -1747,10 +1823,12 @@ private:
             else content += field.value("value", "");
             if (field.value("key", "") == "memory.enabled")
                 content += "\n输入 true 或 false，默认 true";
-            if (field.value("key", "") == "session.max_context_memory_mib")
-                content += "\n单位 MiB，0 表示未设置";
+            if (field.value("key", "") == "model.context_window")
+                content += "\n单位 token；0 使用 API 或内置容量";
+            if (field.value("key", "") == "session.input_context_tokens")
+                content += "\n单位 token，达到 80% 自动压缩；0 使用模型容量";
             if (!error_.empty()) content += "\n" + error_;
-            composer = "> " + (secret ? std::string(std::min<std::size_t>(edited_.size(), 30), '*') : tail(edited_)) + (spelling_.empty() ? "" : " [" + tail(spelling_) + "]");
+            composer = (secret ? std::string(std::min<std::size_t>(edited_.size(), 30), '*') : tail(edited_)) + (spelling_.empty() ? "|" : " [" + tail(spelling_) + "]|");
         } else if (screen_ == Screen::Help) {
             title = HelpSections[help_kind_];
             content = HelpTexts[help_kind_];
@@ -1777,11 +1855,16 @@ private:
         if (recording_ && text_input_screen()) composer = "正在录音";
         const bool reserve_composer = screen_ == Screen::Chat || screen_ == Screen::Edit || !composer.empty();
         const bool show_candidates = text_input_screen() && !spelling_.empty();
-        constexpr int composer_y = 140;
+        constexpr int composer_y = ComposerY;
         lv_obj_set_y(composer_, composer_y);
-        const int padding = lv_obj_get_style_pad_top(composer_, LV_PART_MAIN);
-        lv_obj_set_y(status_, composer_y + padding);
-        lv_obj_set_y(voice_time_, composer_y + padding);
+        const auto* composer_font = lv_obj_get_style_text_font(composer_, LV_PART_MAIN);
+        lv_obj_set_style_pad_top(composer_, composer_text_y(composer_font) - composer_y, 0);
+        const bool show_context_ring = screen_ == Screen::Chat && show_mode;
+        lv_obj_set_flag(context_ring_, LV_OBJ_FLAG_HIDDEN, !show_context_ring);
+        lv_obj_set_pos(context_ring_, 291, composer_item_y(ContextRingSize));
+        lv_obj_set_width(status_, show_context_ring ? 15 : 37);
+        lv_obj_set_y(status_, composer_text_y(lv_obj_get_style_text_font(status_, LV_PART_MAIN), chinese_ ? 0x4e2d : 0x82f1));
+        lv_obj_set_y(voice_time_, composer_text_y(lv_obj_get_style_text_font(voice_time_, LV_PART_MAIN), '0'));
         lv_obj_set_height(panel_, reserve_composer && !confirm_edit_ ? composer_y - (show_candidates ? 47 : 29) : 137);
         if (show_chat) {
             lv_obj_add_flag(body_, LV_OBJ_FLAG_HIDDEN);
@@ -1823,6 +1906,8 @@ private:
         if (voice_visible) {
             lv_label_set_text(voice_time_, recording_caption().c_str());
         }
+        const bool placeholder = screen_ == Screen::Chat && draft_.empty() && spelling_.empty() && !recording_ && !transcribing_;
+        lv_obj_set_style_text_color(composer_, placeholder ? muted : foreground, 0);
         lv_label_set_text(composer_, composer.c_str());
         lv_obj_update_layout(composer_);
         update_composer_animation();

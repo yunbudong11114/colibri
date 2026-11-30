@@ -42,7 +42,7 @@ fn job(c: &ToolContext, command: &str, timeout: f64) -> String {
     let r = call(
         c,
         "shell.run",
-        json!({"command":command,"background":true,"timeout_seconds":timeout}),
+        json!({"command":command,"background":true,"description":"验证后台命令执行结果","timeout_seconds":timeout}),
     );
     assert!(r.ok, "{}", r.text);
     serde_json::from_str::<Value>(&r.text).unwrap()["job_id"]
@@ -96,7 +96,11 @@ fn job_cancel_timeout_and_active_limit() {
     let f = Fixture::new();
     let c = f.context();
     let id = job(&c, "sleep 30 & wait", 40.);
-    let denied = call(&c, "shell.run", json!({"command":"true","background":true}));
+    let denied = call(
+        &c,
+        "shell.run",
+        json!({"command":"true","description":"验证后台并发限制","background":true}),
+    );
     assert!(!denied.ok);
     assert!(call(&c, "shell.cancel", json!({"job_id":id})).ok);
     assert_eq!(until_done(&c, &id)["status"], "killed");
@@ -361,7 +365,7 @@ fn failed_cwd_and_lost_supervisor_are_not_success() {
     let result = call(
         &c,
         "shell.run",
-        json!({"command":"true","cwd":"missing","background":true}),
+        json!({"command":"true","description":"验证无效工作目录","cwd":"missing","background":true}),
     );
     assert!(result.ok);
     let v: Value = serde_json::from_str(&result.text).unwrap();
@@ -463,4 +467,21 @@ fn silent_jobs_do_not_rewrite_metadata_but_still_cancel() {
             .unwrap(),
         before
     );
+}
+
+#[test]
+fn unnamed_background_commands_do_not_start_or_create_job_files() {
+    let f = Fixture::new();
+    let c = f.context();
+    for description in [None, Some("   ")] {
+        let mut args = json!({"command":"touch must-not-exist", "background":true});
+        if let Some(description) = description {
+            args["description"] = json!(description);
+        }
+        let result = call(&c, "shell.run", args);
+        assert!(!result.ok);
+        assert!(result.text.contains("require description"));
+        assert!(!f.0.join("must-not-exist").exists());
+        assert!(!c.runtime_home.join("jobs").exists());
+    }
 }
