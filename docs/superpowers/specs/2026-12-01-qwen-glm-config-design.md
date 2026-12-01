@@ -48,3 +48,5 @@ CLI configure先选服务商，再为三家选择1普通API/2订阅Plan。默认
 ## 掌机部署
 
 用户已授权部署。继续在Mac既有ARM64 Docker容器编译，不在掌机编译。复制当前工作树到容器独立源码目录，复用已有编译依赖/离线引擎，生成同版本deb并审计清单。安装前确认App未运行，校验配置/模型目录摘要；不重启APPLaunch。安装后核对ARM64可执行文件、版本、依赖和新预设，原有gateway若运行则正常重启加载新worker。用户配置和离线模型不改。
+
+部署完成：Mac现有ARM64容器使用Rust1.94.1（与本机一致）编译CLI/worker，并生成Colibri_1.1.11_m5stack1_arm64.deb。已安装掌机，包含离线语音引擎、不含模型；worker动态依赖无缺失。配置config.toml与用户models.json摘要部署前后一致。原运行gateway已重启，新进程工作目录保留/home/colibri；未重启APPLaunch。安装包同步Downloads/Colibri-1.1.11。
