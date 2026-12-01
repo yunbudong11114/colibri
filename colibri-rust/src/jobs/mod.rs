@@ -290,7 +290,7 @@ pub(crate) fn poll(a: &BTreeMap<String, String>, c: &ToolContext) -> ToolResult 
         let next = offset + used.min(bytes.len()) as u64;
         let mut text = decoded[..used].to_string();
         crate::secrets::redact_tool_output(&c.config, &mut text);
-        Ok(serde_json::json!({"description":j.display_description(),"job_id":j.job_id,"status":j.status,"exit_code":j.exit_code,"output":text,"next_offset":next,"page_has_more":next<saved_bytes && !waiting_for_utf8,"waiting_for_utf8":waiting_for_utf8,"log_bytes":saved_bytes,"output_path":output,"read_error":read_error,"capture_complete":!j.truncated && !tail && j.status!="running" && read_error.is_none(),"log_view":if tail{"tail"}else{"head"},"truncated":j.truncated,"tail_available":j.truncated && dir.join("tail.log").is_file(),"supervisor_pid":j.pid,"error":j.error}).to_string())
+        Ok(serde_json::json!({"description":j.display_description(),"job_id":j.job_id,"status":j.status,"exit_code":j.exit_code,"output":text,"next_offset":next,"page_has_more":next<saved_bytes && !waiting_for_utf8,"waiting_for_utf8":waiting_for_utf8,"log_bytes":saved_bytes,"output_path":output,"read_error":read_error,"capture_complete":!j.truncated && !tail && j.status!="running" && read_error.is_none(),"log_view":if tail{"tail"}else{"head"},"truncated":j.truncated,"tail_available":j.truncated && dir.join("tail.log").is_file(),"supervisor_pid":j.pid,"error":j.error,"completion_basis":"shell_exit","result_verified":false}).to_string())
     })();
     match result {
         Ok(s) => ToolResult::ok(s),

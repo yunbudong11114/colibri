@@ -62,3 +62,46 @@ fn pressure_reserves_actual_output_and_remains_within_window() {
     assert!(caps.compaction_threshold() <= caps.context_window * 4 / 5);
     assert!(caps.compaction_threshold() + caps.max_output_tokens < caps.context_window);
 }
+
+#[test]
+fn qwen_and_glm_official_presets_have_endpoint_specific_capacities() {
+    for (base, name, window) in [
+        (
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen-plus",
+            1_000_000,
+        ),
+        ("https://open.bigmodel.cn/api/paas/v4", "glm-4.7", 200_000),
+        (
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "glm-4.7",
+            200_000,
+        ),
+    ] {
+        let caps = resolve(&model(base, name));
+        assert_eq!(caps.context_window, window);
+        assert_eq!(caps.source, "catalog");
+        assert!(caps.compaction_threshold() < window);
+    }
+}
+
+#[test]
+fn mimo_capacities_follow_api_or_plan_endpoint_and_auto_keeps_fallback() {
+    for base in [
+        "https://api.xiaomimimo.com/v1",
+        "https://token-plan-cn.xiaomimimo.com/v1",
+        "https://token-plan-sgp.xiaomimimo.com/v1",
+        "https://token-plan-ams.xiaomimimo.com/v1",
+    ] {
+        for name in ["mimo-v2.6-pro", "mimo-v2.6-flash"] {
+            assert_eq!(resolve(&model(base, name)).context_window, 1_000_000);
+            assert_eq!(resolve(&model(base, name)).source, "catalog");
+        }
+    }
+    let caps = resolve(&model(
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "auto",
+    ));
+    assert_eq!(caps.source, "fallback");
+    assert_eq!(caps.context_window, 65_536);
+}

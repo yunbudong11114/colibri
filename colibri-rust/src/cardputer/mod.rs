@@ -404,7 +404,9 @@ fn handle(app: &mut App, request: Value) -> Result<Option<Value>, String> {
             let context =
                 crate::tools::ToolContext::new(app.settings.config()?, app.settings.home.clone())
                     .with_runtime_home(app.settings.home.clone());
-            event("task_status", json!({"text":task_view::render(&context)}))
+            let mut snapshot = task_view::render(&context);
+            snapshot["request_id"] = request.get("request_id").cloned().unwrap_or(json!(0));
+            event("task_status", snapshot)
         }
         "model_status" => {
             let mut page = app.history_page("last", 0)?;

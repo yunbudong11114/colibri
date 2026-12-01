@@ -85,8 +85,19 @@ fn load_with_probe(dir: &Path, probe: impl FnOnce(u32) -> String) -> Result<Job,
                 return Ok(latest);
             }
             if job.pid != 0 && observed.is_empty() {
-                let alive = unsafe { libc::kill(job.pid as i32, 0) } == 0
-                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                #[cfg(target_os = "linux")]
+                let zombie = fs::read_to_string(format!("/proc/{}/stat", job.pid))
+                    .ok()
+                    .and_then(|s| {
+                        s.rsplit_once(')')
+                            .map(|(_, s)| s.trim_start().starts_with(['Z', 'X']))
+                    })
+                    .unwrap_or(false);
+                #[cfg(not(target_os = "linux"))]
+                let zombie = false;
+                let alive = !zombie
+                    && (unsafe { libc::kill(job.pid as i32, 0) } == 0
+                        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
                 if alive {
                     return Ok(latest);
                 }
@@ -152,5 +163,35 @@ mod tests {
                 .status,
             "running"
         );
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zombie_supervisor_is_not_reported_as_running() {
+        let scratch = crate::config_io::Scratch::new(&std::env::temp_dir()).unwrap();
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let mut job = running();
+        job.pid = child.id();
+        save(&scratch.0, &job).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+            if stat
+                .rsplit_once(')')
+                .unwrap()
+                .1
+                .trim_start()
+                .starts_with('Z')
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let result = load(&scratch.0).unwrap();
+        child.wait().unwrap();
+        assert_eq!(result.status, "interrupted");
     }
 }

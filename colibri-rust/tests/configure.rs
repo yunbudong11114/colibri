@@ -206,3 +206,113 @@ fn explicit_missing_config_path_also_gets_setup_guidance() {
         assert!(!f.path().exists());
     }
 }
+
+#[test]
+fn provider_and_access_modes_fill_defaults_and_isolate_credentials() {
+    for (choice, mode, base, model) in [
+        (
+            "3",
+            "1",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen-plus",
+        ),
+        (
+            "3",
+            "2",
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "auto",
+        ),
+        ("4", "1", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7"),
+        (
+            "4",
+            "2",
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "glm-4.7",
+        ),
+        ("5", "1", "https://api.xiaomimimo.com/v1", "mimo-v2.6-pro"),
+        (
+            "5",
+            "2",
+            "https://token-plan-cn.xiaomimimo.com/v1",
+            "mimo-v2.6-pro",
+        ),
+    ] {
+        let f = Fixture::new();
+        fs::write(f.path(),"[model]\nprovider='openai_compatible'\nbase_url='https://api.deepseek.com'\nmodel='deepseek-flash'\napi_key='old-provider-secret'\n").unwrap();
+        let before = fs::read_to_string(f.path()).unwrap();
+        let cancelled = f.run(
+            &["configure"],
+            &format!("{choice}\n{mode}\n\n\n\n:cancel\n"),
+            false,
+        );
+        assert!(cancelled.status.success());
+        assert_eq!(fs::read_to_string(f.path()).unwrap(), before);
+        let out = f.run(
+            &["configure"],
+            &format!("{choice}\n{mode}\n\n\nnew-provider-secret\ny\n"),
+            false,
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let config = AgentConfig::load(Some(&f.path())).unwrap();
+        assert_eq!(config.model.base_url, base);
+        assert_eq!(config.model.model, model);
+        assert_eq!(config.model.api_key, "new-provider-secret");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("new-provider-secret"));
+        // Re-entering the wizard keeps the selected mode, URL, model and secret.
+        let out = f.run(&["configure"], "\n\n\n\n\ny\n", false);
+        assert!(out.status.success());
+        let config = AgentConfig::load(Some(&f.path())).unwrap();
+        assert_eq!(config.model.base_url, base);
+        assert_eq!(config.model.model, model);
+        assert_eq!(config.model.api_key, "new-provider-secret");
+    }
+}
+
+#[test]
+fn access_mode_cancel_never_creates_config_and_invalid_choice_reprompts() {
+    for choice in ["3", "4", "5"] {
+        let f = Fixture::new();
+        let out = f.run(&["configure"], &format!("{choice}\n:cancel\n"), false);
+        assert!(out.status.success());
+        assert!(!f.path().exists());
+        let out = f.run(
+            &["configure"],
+            &format!("{choice}\ninvalid\n2\n:cancel\n"),
+            false,
+        );
+        assert!(out.status.success());
+        assert!(!f.path().exists());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("请输入 1 或 2"));
+    }
+}
+
+#[test]
+fn configure_preserves_official_region_and_workspace_urls_on_blank_input() {
+    for (base, name) in [
+        (
+            "https://token-plan-sgp.xiaomimimo.com/v1",
+            "mimo-v2.6-flash",
+        ),
+        (
+            "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "qwen-custom",
+        ),
+    ] {
+        let f = Fixture::new();
+        fs::write(f.path(),format!("[model]\nprovider='openai_compatible'\nbase_url='{base}'\nmodel='{name}'\napi_key='fixture-key'\n")).unwrap();
+        let out = f.run(&["configure"], "\n\n\n\n\ny\n", false);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let config = AgentConfig::load(Some(&f.path())).unwrap();
+        assert_eq!(config.model.base_url, base);
+        assert_eq!(config.model.model, name);
+        assert_eq!(config.model.api_key, "fixture-key");
+    }
+}

@@ -686,7 +686,7 @@ fn task_progress_is_available_without_model_and_restores_local_scope() {
     let fixture = Fixture::new();
     let rows = pipe(&fixture.0, &[json!({"type":"task_status"})]);
     assert_eq!(rows[0]["type"], "task_status");
-    assert!(rows[0]["text"]
+    assert!(rows[0]["plan"]
         .as_str()
         .unwrap()
         .contains("当前没有记录的任务"));
@@ -697,7 +697,9 @@ fn task_progress_is_available_without_model_and_restores_local_scope() {
     .with_runtime_home(fixture.0.clone());
     assert!(colibri_rust::tools::run_tool("task.start",&json!({"objective":"测试小屏进度","steps":["读取文件","验证结果"],"acceptance":["结果可复现"]}).to_string(),&context).unwrap().ok);
     let rows = pipe(&fixture.0, &[json!({"type":"task_status"})]);
-    let text = rows[0]["text"].as_str().unwrap();
+    assert!(rows[0]["jobs"].as_str().unwrap().contains("暂无后台命令"));
+    assert!(!rows[0]["jobs"].as_str().unwrap().contains("测试小屏进度"));
+    let text = rows[0]["plan"].as_str().unwrap();
     assert!(
         text.contains("测试小屏进度") && text.contains("读取文件") && text.contains("结果可复现")
     );
@@ -1037,4 +1039,41 @@ fn app_can_edit_current_model_window_independently_of_general_budget() {
         colibri_rust::model_capabilities::resolve(&config.model).source,
         "fallback"
     );
+}
+
+#[test]
+fn task_tabs_keep_command_exit_status_separate_from_plan_completion() {
+    let fixture = Fixture::new();
+    for (i, state, exit) in [
+        (1, "completed", Some(0)),
+        (2, "failed", Some(2)),
+        (3, "timed_out", None),
+    ] {
+        let id = format!("{i:024x}");
+        let dir = fixture.0.join("jobs").join(&id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("state.json"),
+            json!({
+                "job_id":id,"status":state,"pid":0,"identity":"","exit_code":exit,
+                "truncated":false,"bytes":0,"created":i,"label":"fixture",
+                "description":format!("检查结果 {i}"),"error":null
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let rows = pipe(
+        &fixture.0,
+        &[json!({"type":"task_status", "request_id":42})],
+    );
+    assert_eq!(rows[0]["request_id"], 42);
+    let jobs = rows[0]["jobs"].as_str().unwrap();
+    assert!(
+        jobs.contains("命令正常退出") && jobs.contains("命令异常退出") && jobs.contains("超时终止")
+    );
+    assert!(jobs.contains("退出码：2"));
+    assert!(!jobs.contains("结果需核验"));
+    assert!(!jobs.contains("已完成"));
+    assert!(!rows[0]["plan"].as_str().unwrap().contains("检查结果"));
 }

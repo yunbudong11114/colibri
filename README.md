@@ -118,6 +118,18 @@ api_key = ""
 
 `model.api_key` takes precedence. If it is empty, Colibri reads `COLIBRI_API_KEY`.
 
+掌机「模型 → 服务商预设」支持 Qwen、GLM、MiMo，表单第一项「接入方式」按 Enter 切换普通 API 与订阅套餐，自动填写对应地址。切换清空表单密钥，填写对应入口的 Key 后保存；不会自动回退到按量付费。
+
+| 服务商 | 普通 API | 订阅套餐 |
+| --- | --- | --- |
+| Qwen | `https://dashscope.aliyuncs.com/compatible-mode/v1` | Token Plan：`https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1` |
+| GLM | `https://open.bigmodel.cn/api/paas/v4` | Coding Plan：`https://open.bigmodel.cn/api/coding/paas/v4` |
+| MiMo | `https://api.xiaomimimo.com/v1` | Token Plan：`https://token-plan-cn.xiaomimimo.com/v1` |
+
+Mac `colibri configure` 先选服务商，再选接入方式，确认地址、模型和 Key，最后确认保存；`:cancel` 或 EOF 取消。已有 Plan 连接再次进入时保持当前选择。默认模型：Qwen API 为 `qwen-plus`、Token Plan 为 `auto`；GLM 为 `glm-4.7`；MiMo 为 `mimo-v2.6-pro`。地址与模型均可编辑，其他地区以控制台给出的地址为准。阿里云新 Token Plan 和旧 Coding Plan 是不同入口，不能混用。
+
+配置文件 `provider` 仍为 `openai_compatible`，接入方式由实际 Base URL 决定，不增加重复配置项。默认 Qwen Plus、GLM-4.7、MiMo-v2.6-pro/flash 使用非思考调用；协议参数、鉴权头自动按服务商适配。上下文窗口沿用独立 `models.json` 配置；Qwen `auto` 动态路由不声明固定窗口，使用用户窗口配置或现有兜底值。现有连接不会自动切换。
+
 ## Web Search
 
 Web search can be added through a separately installed local skill.

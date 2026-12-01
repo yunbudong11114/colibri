@@ -125,6 +125,72 @@
       "model": "deepseek-v4-pro",
       "context_window": 1048576,
       "max_output_tokens": 393216
+    },
+    {
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "model": "qwen-plus",
+      "context_window": 1000000,
+      "max_output_tokens": 32768
+    },
+    {
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "model": "glm-4.7",
+      "context_window": 200000,
+      "max_output_tokens": 128000
+    },
+    {
+      "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "model": "glm-4.7",
+      "context_window": 200000,
+      "max_output_tokens": 128000
+    },
+    {
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-pro",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
+    },
+    {
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-flash",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
+    },
+    {
+      "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-pro",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
+    },
+    {
+      "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-flash",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
+    },
+    {
+      "base_url": "https://token-plan-sgp.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-pro",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
+    },
+    {
+      "base_url": "https://token-plan-sgp.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-flash",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
+    },
+    {
+      "base_url": "https://token-plan-ams.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-pro",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
+    },
+    {
+      "base_url": "https://token-plan-ams.xiaomimimo.com/v1",
+      "model": "mimo-v2.6-flash",
+      "context_window": 1000000,
+      "max_output_tokens": 131072
     }
   ]
 }

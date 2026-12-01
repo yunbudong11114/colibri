@@ -79,6 +79,8 @@ fn job_survives_new_context_and_redacts_split_output() {
     let v = until_done(&f.context(), &id);
     assert_eq!(v["status"], "completed");
     assert_eq!(v["exit_code"], 0);
+    assert_eq!(v["completion_basis"], "shell_exit");
+    assert_eq!(v["result_verified"], false);
     assert_eq!(v["output"], "<redacted> 中文 done");
     for e in fs::read_dir(c.runtime_home.join("jobs").join(id))
         .unwrap()

@@ -131,13 +131,17 @@ pub(crate) fn run_worker(dir: &Path) -> Result<(), String> {
 fn exited(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
-        fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()
-            .and_then(|s| {
-                s.rsplit_once(')')
-                    .map(|(_, v)| v.trim_start().starts_with('Z'))
-            })
-            .unwrap_or(true)
+        // Observe without reaping: keep the PID reserved until group cleanup.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        result == 0 && unsafe { info.si_pid() } != 0
     }
     #[cfg(not(target_os = "linux"))]
     {

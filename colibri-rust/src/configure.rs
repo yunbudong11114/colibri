@@ -184,25 +184,125 @@ pub(crate) fn run(
     let local = url::Url::parse(&current.model.base_url)
         .ok()
         .is_some_and(|u| matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")));
-    let default = if local { "2" } else { "1" };
+    let current_url = url::Url::parse(&current.model.base_url).ok();
+    let host = current_url
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .unwrap_or("");
+    let configured_service = match host {
+        "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" | "dashscope-us.aliyuncs.com" => {
+            "3"
+        }
+        host if host.ends_with(".maas.aliyuncs.com") => "3",
+        "open.bigmodel.cn" => "4",
+        "api.xiaomimimo.com"
+        | "token-plan-cn.xiaomimimo.com"
+        | "token-plan-sgp.xiaomimimo.com"
+        | "token-plan-ams.xiaomimimo.com" => "5",
+        _ if local => "2",
+        _ => "1",
+    };
+    let current_plan = matches!(
+        host,
+        "token-plan.cn-beijing.maas.aliyuncs.com"
+            | "token-plan-cn.xiaomimimo.com"
+            | "token-plan-sgp.xiaomimimo.com"
+            | "token-plan-ams.xiaomimimo.com"
+    ) || (host == "open.bigmodel.cn"
+        && current_url
+            .as_ref()
+            .is_some_and(|u| u.path().trim_end_matches('/') == "/api/coding/paas/v4"));
+    let default = configured_service;
     let Some(service) = (loop {
         let Some(s) = prompt(
             input,
             out,
-            &format!("1/4 服务：1 云端/自定义，2 本地 [{default}]："),
+            &format!("1/4 服务：1 云端/自定义，2 本地，3 Qwen，4 GLM，5 MiMo [{default}]："),
         )?
         else {
             break None;
         };
         let s = if s.is_empty() { default.to_string() } else { s };
-        if s == "1" || s == "2" {
+        if matches!(s.as_str(), "1" | "2" | "3" | "4" | "5") {
             break Some(s);
         }
-        writeln!(out, "请输入 1 或 2。").map_err(|e| e.to_string())?;
+        writeln!(out, "请输入 1、2、3、4 或 5。").map_err(|e| e.to_string())?;
     }) else {
         return cancelled(out);
     };
-    let default_url = if (service == "2") == local {
+    let endpoints = match service.as_str() {
+        "3" => Some((
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "qwen-plus",
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "auto",
+            "Token Plan",
+        )),
+        "4" => Some((
+            "https://open.bigmodel.cn/api/paas/v4",
+            "glm-4.7",
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            "glm-4.7",
+            "Coding Plan",
+        )),
+        "5" => Some((
+            "https://api.xiaomimimo.com/v1",
+            "mimo-v2.6-pro",
+            "https://token-plan-cn.xiaomimimo.com/v1",
+            "mimo-v2.6-pro",
+            "Token Plan",
+        )),
+        _ => None,
+    };
+    let preset = if let Some((api_url, api_model, plan_url, plan_model, label)) = endpoints {
+        let default_mode = if service == configured_service && current_plan {
+            "2"
+        } else {
+            "1"
+        };
+        let Some(mode) = (loop {
+            let Some(raw) = prompt(
+                input,
+                out,
+                &format!("接入方式：1 API 按量付费，2 {label} 订阅 [{default_mode}]："),
+            )?
+            else {
+                break None;
+            };
+            let raw = if raw.is_empty() {
+                default_mode.to_string()
+            } else {
+                raw
+            };
+            if matches!(raw.as_str(), "1" | "2") {
+                break Some(raw);
+            }
+            writeln!(out, "请输入 1 或 2。").map_err(|e| e.to_string())?;
+        }) else {
+            return cancelled(out);
+        };
+        writeln!(
+            out,
+            "请使用所选入口对应的 API Key；切换入口不会沿用原密钥，也不会自动回退到按量付费。"
+        )
+        .map_err(|e| e.to_string())?;
+        let (url, model) = if mode == "2" {
+            (plan_url, plan_model)
+        } else {
+            (api_url, api_model)
+        };
+        let url = if service == configured_service && (mode == "2") == current_plan {
+            current.model.base_url.as_str()
+        } else {
+            url
+        };
+        Some((url, model))
+    } else {
+        None
+    };
+    let default_url = if let Some((url, _)) = preset {
+        url
+    } else if (service == "2") == local {
         current.model.base_url.as_str()
     } else if service == "2" {
         "http://127.0.0.1:11434/v1"
@@ -235,7 +335,7 @@ pub(crate) fn run(
     let default_model = if same_endpoint && current.model.provider != "fake" {
         current.model.model.as_str()
     } else {
-        ""
+        preset.map(|(_, model)| model).unwrap_or("")
     };
     let Some(model) = (loop {
         let Some(raw) = prompt(input, out, &format!("3/4 模型 ID [{default_model}]："))? else {

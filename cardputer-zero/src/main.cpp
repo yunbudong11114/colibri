@@ -1,3 +1,4 @@
+#include "model_connection.hpp"
 #include "theme.hpp"
 #include "startup_icon.hpp"
 #include "input.hpp"
@@ -65,18 +66,6 @@ enum class Screen { Task, Chat, Menu, HelpMenu, Help, Settings, Fields, ModelMod
 const std::vector<std::string> MemoryFiles{"SOUL.md", "USER.md", "MEMORY.md", "INDEX.md"};
 const std::vector<std::string> ModelModes{"服务商预设", "自定义连接", "当前模型窗口"};
 
-struct ProviderPreset {
-    const char* name;
-    const char* url;
-    const char* model;
-};
-
-constexpr ProviderPreset Presets[]{
-    {"OpenAI", "https://api.openai.com/v1", "gpt-4.1-mini"},
-    {"DeepSeek", "https://api.deepseek.com", "deepseek-flash"},
-    {"OpenRouter", "https://openrouter.ai/api/v1", "openrouter/auto"},
-    {"Ollama", "http://127.0.0.1:11434/v1", ""},
-};
 
 bool is_list(Screen screen) {
     return screen == Screen::Menu || screen == Screen::HelpMenu || screen == Screen::Settings || screen == Screen::Fields ||
@@ -214,6 +203,17 @@ public:
         lv_obj_remove_flag(panel_, LV_OBJ_FLAG_SCROLL_ELASTIC);
         lv_obj_set_scrollbar_mode(panel_, LV_SCROLLBAR_MODE_AUTO);
         body_ = label(panel_, 8, 4, ChatWidth, LV_LABEL_LONG_WRAP);
+        for (size_t i = 0; i < task_tabs_.size(); ++i) {
+            auto* tab = task_tabs_[i] = label(root, 7 + 155 * i, 28, 151);
+            lv_obj_set_height(tab, 21);
+            lv_obj_set_style_text_font(tab, chrome_font, 0);
+            lv_obj_set_style_text_align(tab, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_pad_top(tab, 2, 0);
+            lv_obj_set_style_bg_opa(tab, LV_OPA_COVER, 0);
+            lv_obj_set_style_radius(tab, 4, 0);
+            lv_label_set_text(tab, i ? "后台任务" : "任务计划");
+            lv_obj_add_flag(tab, LV_OBJ_FLAG_HIDDEN);
+        }
         task_content_ = column(panel_, 8, 4, 6);
         lv_obj_add_flag(task_content_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_text_line_space(body_, 2, 0);
@@ -368,6 +368,11 @@ public:
 
     }
 
+    void update_task_status() {
+        if (screen_ == Screen::Task && !task_pending_ && lv_tick_elaps(task_refreshed_) >= 2000)
+            request_task_status();
+    }
+
     bool running = true;
     void update_startup(uint32_t elapsed) {
         if (!splash_visible_) return;
@@ -463,6 +468,14 @@ public:
     void receive(const json& event) {
         const auto type = event.value("type", "");
         const auto text = event.value("text", "");
+        if (type == "task_status") {
+            if (event.value("request_id", uint64_t{0}) != task_request_) return;
+            task_pending_ = false;
+            task_pages_[0] = event.value("plan", "任务计划读取失败");
+            task_pages_[1] = event.value("jobs", "后台任务读取失败");
+            if (screen_ == Screen::Task) refresh();
+            return;
+        }
         if (type == "context_meter") {
             const auto nonnegative = [&](const char* key)->std::optional<uint64_t> {
                 auto value=event.find(key);
@@ -598,10 +611,7 @@ public:
         if (type == "recording") { voice_starting_ = false; recording_ = true; }
         else if (type == "draft" || type == "recording_cancelled") recording_ = false;
 
-        if (type == "task_status") {
-            task_text_ = text;
-            screen_ = Screen::Task;
-        } else if (type == "model_status") {
+        if (type == "model_status") {
             model_hint_ = text;
             history_direction_ = "last";
             auto page = event;
@@ -632,11 +642,11 @@ public:
             saving_edit_ = false;
             fields_ = event.at("fields");
             model_hint_.clear();
-            model_url_ = saved_model("model.base_url");
-            model_id_ = saved_model("model.model");
-            model_key_ = nullptr;
-            initial_model_url_ = model_url_;
-            initial_model_id_ = model_id_;
+            model_connection_.url = saved_model("model.base_url");
+            model_connection_.model = saved_model("model.model");
+            model_connection_.key.reset();
+            initial_model_url_ = model_connection_.url;
+            initial_model_id_ = model_connection_.model;
             error_ = "已保存";
         } else if (type == "draft") {
             transcribing_ = false;
@@ -737,8 +747,15 @@ public:
             return;
         }
         if (screen_ == Screen::Task) {
-            if (key == Key::Left || key == Key::Escape) { screen_ = Screen::Menu; selection_ = TaskMenuIndex; }
-            else if (key == Key::Enter || key == Key::Right) send({{"type", "task_status"}}, "读取任务");
+            if (key == Key::Left || key == Key::Escape) {
+                task_scroll_[task_tab_] = lv_obj_get_scroll_y(panel_);
+                screen_ = Screen::Menu; selection_ = TaskMenuIndex;
+                task_pending_ = false; ++task_request_;
+            } else if (key == Key::Tab) {
+                task_scroll_[task_tab_] = lv_obj_get_scroll_y(panel_);
+                task_tab_ = 1 - task_tab_;
+                task_switching_ = true;
+            } else if (key == Key::Enter || key == Key::Right) request_task_status();
             else if (key == Key::Up || key == Key::Down) scroll(key);
             refresh(); return;
         }
@@ -922,7 +939,13 @@ private:
     std::size_t history_start_ = 0;
     bool history_loading_ = false, history_before_ = false, history_after_ = false;
     std::string history_direction_, history_pending_, active_question_;
-    std::string task_text_;
+    std::array<std::string, 2> task_pages_{"读取任务计划…", "读取后台任务…"};
+    std::array<int, 2> task_scroll_{};
+    std::array<lv_obj_t*, 2> task_tabs_{};
+    size_t task_tab_ = 0;
+    uint64_t task_request_ = 0;
+    uint32_t task_refreshed_ = 0;
+    bool task_pending_ = false, task_switching_ = false;
     std::array<lv_obj_t*, 6> menu_rows_{};
     const lv_font_t *bold_, *italic_, *code_;
     std::array<const lv_font_t*, 3> heading_fonts_{};
@@ -971,8 +994,9 @@ private:
     std::string draft_, edited_, error_, status_text_, spelling_, model_hint_;
     std::size_t draft_cursor_ = 0, draft_view_start_ = 0;
     bool draft_backfill_ = false;
-    json fields_ = json::array(), group_fields_ = json::array(), edit_field_, model_key_;
-    std::string model_url_, model_id_, model_title_;
+    json fields_ = json::array(), group_fields_ = json::array(), edit_field_;
+    std::string model_title_;
+    ModelConnection model_connection_;
     std::string initial_model_url_, initial_model_id_;
     std::size_t category_ = 0, preset_ = 0;
     struct Candidate {
@@ -1024,6 +1048,17 @@ private:
         auto* explanation = label(group, 0, 0, LV_SIZE_CONTENT);
         lv_label_set_text(explanation, caption);
         lv_obj_set_style_text_color(explanation, lv_color_hex(colibri_ui::theme::Text), 0);
+    }
+
+    void request_task_status() {
+        if (task_pending_) return;
+        task_refreshed_ = lv_tick_get();
+        try {
+            worker_.send({{"type", "task_status"}, {"request_id", ++task_request_}});
+            task_pending_ = true;
+        } catch (const std::exception&) {
+            task_pages_.fill("运行时不可用，Enter 重试");
+        }
     }
 
     void send(const json& request, const char* status) {
@@ -1361,19 +1396,24 @@ private:
     }
 
     std::string key_indicator() const {
-        if (!model_key_.is_null()) return model_key_.get<std::string>().empty() ? "" : "•••";
-        return model_url_ == saved_model("model.base_url") ? saved_model("model.api_key") : "";
+        if (model_connection_.key.has_value()) return model_connection_.key->empty() ? "" : "•••";
+        return same_model_endpoint(model_connection_.url, saved_model("model.base_url")) ? saved_model("model.api_key") : "";
+    }
+
+    bool has_model_plan() const { return model_connection_.has_plan(); }
+    std::size_t model_field_index() const { return model_connection_.field_index(selection_); }
+
+    void toggle_model_plan() {
+        model_connection_.toggle_plan();
+        error_ = "请填写对应入口的 API Key";
     }
 
     void open_model_form(const ProviderPreset* provider) {
         model_parent_ = screen_;
         model_title_ = provider ? provider->name : "自定义连接";
-        const auto previous_url = saved_model("model.base_url");
-        model_url_ = provider ? provider->url : previous_url;
-        model_id_ = provider && model_url_ != previous_url ? provider->model : saved_model("model.model");
-        model_key_ = nullptr;
-        initial_model_url_ = model_url_;
-        initial_model_id_ = model_id_;
+        model_connection_.open(provider, saved_model("model.base_url"), saved_model("model.model"));
+        initial_model_url_ = model_connection_.url;
+        initial_model_id_ = model_connection_.model;
         error_.clear();
         screen_ = Screen::ModelForm;
         selection_ = 0;
@@ -1394,24 +1434,24 @@ private:
     }
 
     bool model_changed() const {
-        return model_url_ != saved_model("model.base_url") ||
-               model_id_ != saved_model("model.model") || !model_key_.is_null();
+        return model_connection_.url != saved_model("model.base_url") ||
+               model_connection_.model != saved_model("model.model") || model_connection_.key.has_value();
     }
 
     void resolve_edit(bool save) {
         error_.clear();
         if (screen_ == Screen::ModelForm) {
             if (save) {
-                send({{"type", "save_model"}, {"base_url", model_url_}, {"model", model_id_},
-                      {"api_key", model_key_}}, "保存");
+                send({{"type", "save_model"}, {"base_url", model_connection_.url}, {"model", model_connection_.model},
+                      {"api_key", model_connection_.key ? json(*model_connection_.key) : json(nullptr)}}, "保存");
                 saving_edit_ = busy_;
             } else go_back();
         } else if (!save) {
             screen_ = edit_parent_;
         } else if (edit_parent_ == Screen::ModelForm) {
-            if (selection_ == 0) model_url_ = edited_;
-            else if (selection_ == 1) model_key_ = edited_;
-            else model_id_ = edited_;
+            if (model_field_index() == 0) model_connection_.url = edited_;
+            else if (model_field_index() == 1) model_connection_.key = edited_;
+            else model_connection_.model = edited_;
             screen_ = edit_parent_;
         } else {
             send({{"type", "save"}, {"key", edit_field_.at("key")}, {"value", edited_}}, "保存");
@@ -1434,8 +1474,14 @@ private:
             for (const auto& preset : Presets) rows.emplace_back(preset.name);
             return rows;
         }
-        case Screen::ModelForm:
-            return {"Base URL", key_indicator().empty() ? "API Key" : "API Key · 已填", "模型 ID", "保存连接"};
+        case Screen::ModelForm: {
+            std::vector<std::string> rows{"Base URL", key_indicator().empty() ? "API Key" : "API Key · 已填", "模型 ID", "保存连接"};
+            if (has_model_plan()) {
+                const auto mode = model_connection_.mode_label();
+                rows.insert(rows.begin(), std::string("接入方式 · ") + mode);
+            }
+            return rows;
+        }
         case Screen::Fields: {
             std::vector<std::string> rows;
             for (const auto& field : group_fields_) {
@@ -1485,7 +1531,7 @@ private:
         case Screen::ModelForm:
             screen_ = model_parent_;
             selection_ = screen_ == Screen::Providers ? preset_ : 1;
-            model_key_ = nullptr;
+            model_connection_.key.reset();
             break;
         default: break;
         }
@@ -1502,8 +1548,8 @@ private:
                 break;
             case MenuAction::Task:
                 screen_ = Screen::Task;
-                task_text_ = "读取任务进度…";
-                send({{"type", "task_status"}}, "读取任务");
+                task_switching_ = true;
+                request_task_status();
                 break;
             case MenuAction::Catalog:
                 screen_ = Screen::CatalogMenu;
@@ -1565,10 +1611,11 @@ private:
             open_model_form(&Presets[preset_]);
             break;
         case Screen::ModelForm:
-            switch (selection_) {
-            case 0: open_editor({{"label", "Base URL"}, {"value", model_url_}}); break;
+            if (has_model_plan() && selection_ == 0) { toggle_model_plan(); break; }
+            switch (model_field_index()) {
+            case 0: open_editor({{"label", "Base URL"}, {"value", model_connection_.url}}); break;
             case 1: open_editor({{"label", "API Key"}, {"value", key_indicator()}, {"secret", true}}); break;
-            case 2: open_editor({{"label", "模型 ID"}, {"value", model_id_}}); break;
+            case 2: open_editor({{"label", "模型 ID"}, {"value", model_connection_.model}}); break;
             case 3:
                 if (model_changed() || !model_hint_.empty()) ask_edit_confirmation();
                 break;
@@ -1581,8 +1628,8 @@ private:
     void navigate(Key key) {
         const auto count = list_rows().size();
         if (key == Key::Escape || key == Key::Left) {
-            if (screen_ == Screen::ModelForm && (model_url_ != initial_model_url_ ||
-                model_id_ != initial_model_id_ || !model_key_.is_null())) ask_edit_confirmation();
+            if (screen_ == Screen::ModelForm && (model_connection_.url != initial_model_url_ ||
+                model_connection_.model != initial_model_id_ || model_connection_.key.has_value())) ask_edit_confirmation();
             else go_back();
         }
         else if (key == Key::Up && selection_ > 0) --selection_;
@@ -1835,7 +1882,7 @@ private:
             composer.clear();
         } else if (screen_ == Screen::Task) {
             title = "任务进度";
-            content = task_text_.empty() ? "当前没有记录的任务" : task_text_;
+            content = task_pages_[task_tab_];
             composer.clear();
         } else if (screen_ == Screen::CatalogItem) {
             const auto& item = catalog_items_[selection_];
@@ -1865,7 +1912,14 @@ private:
         lv_obj_set_width(status_, show_context_ring ? 15 : 37);
         lv_obj_set_y(status_, composer_text_y(lv_obj_get_style_text_font(status_, LV_PART_MAIN), chinese_ ? 0x4e2d : 0x82f1));
         lv_obj_set_y(voice_time_, composer_text_y(lv_obj_get_style_text_font(voice_time_, LV_PART_MAIN), '0'));
-        lv_obj_set_height(panel_, reserve_composer && !confirm_edit_ ? composer_y - (show_candidates ? 47 : 29) : 137);
+        const bool task_visible = screen_ == Screen::Task;
+        for (size_t i = 0; i < task_tabs_.size(); ++i) {
+            lv_obj_set_flag(task_tabs_[i], LV_OBJ_FLAG_HIDDEN, !task_visible);
+            lv_obj_set_style_bg_color(task_tabs_[i], lv_color_hex(i == task_tab_ ? colibri_ui::theme::Selected : colibri_ui::theme::Surface), 0);
+            lv_obj_set_style_text_color(task_tabs_[i], lv_color_hex(i == task_tab_ ? colibri_ui::theme::Accent : colibri_ui::theme::Muted), 0);
+        }
+        lv_obj_set_y(panel_, task_visible ? 52 : 26);
+        lv_obj_set_height(panel_, task_visible ? 111 : (reserve_composer && !confirm_edit_ ? composer_y - (show_candidates ? 47 : 29) : 137));
         if (show_chat) {
             lv_obj_add_flag(body_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(chat_thread_, LV_OBJ_FLAG_HIDDEN);
@@ -1880,9 +1934,10 @@ private:
             else lv_obj_remove_flag(body_, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(chat_thread_, LV_OBJ_FLAG_HIDDEN);
         }
-        const bool task_visible = screen_ == Screen::Task;
         lv_obj_set_flag(task_content_, LV_OBJ_FLAG_HIDDEN, !task_visible);
+        const bool task_changed = task_visible && (task_switching_ || content != rendered_task_);
         if (task_visible) {
+            if (task_changed && !task_switching_) task_scroll_[task_tab_] = lv_obj_get_scroll_y(panel_);
             lv_obj_add_flag(body_, LV_OBJ_FLAG_HIDDEN);
             render_task_content(content);
         }
@@ -1891,8 +1946,14 @@ private:
         if (screen_ == Screen::Chat && bottom) {
             lv_obj_update_layout(panel_);
             lv_obj_scroll_by_bounded(panel_, 0, -lv_obj_get_scroll_bottom(panel_), LV_ANIM_OFF);
-        } else if (screen_ != Screen::Chat && (changed || show_menu_rows)) {
+        } else if (screen_ != Screen::Chat && !task_visible && (changed || show_menu_rows)) {
             lv_obj_scroll_to_y(panel_, 0, LV_ANIM_OFF);
+        }
+        if (task_changed) {
+            lv_obj_update_layout(panel_);
+            lv_obj_scroll_to_y(panel_, task_scroll_[task_tab_], LV_ANIM_OFF);
+            task_scroll_[task_tab_] = lv_obj_get_scroll_y(panel_);
+            task_switching_ = false;
         }
         if (composer.empty()) lv_obj_add_flag(composer_, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_remove_flag(composer_, LV_OBJ_FLAG_HIDDEN);
@@ -1988,6 +2049,7 @@ int main(int argc, char** argv) {
             if (!view.running) break;
             idle.update(ticks());
             view.update_device_status();
+            view.update_task_status();
             if (!idle.sleeping()) view.update_composer_animation();
             view.update_startup(ticks() - first_frame);
             if (!idle.sleeping()) lv_timer_handler();

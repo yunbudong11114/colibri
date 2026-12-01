@@ -126,6 +126,7 @@ impl OpenAiCompatibleModel {
         payload: &str,
         timeout_seconds: u64,
     ) -> Result<String, String> {
+        let payload = provider_payload(&self.config, payload)?;
         for attempt in 0..=self.config.max_retries {
             if crate::cancellation::cancelled() {
                 return Err("operation_cancelled".into());
@@ -133,9 +134,9 @@ impl OpenAiCompatibleModel {
             let headers = if self.config.api_key.is_empty() {
                 Vec::new()
             } else {
-                vec![("Authorization", format!("Bearer {}", self.config.api_key))]
+                provider_headers(&self.config)
             };
-            let result = request_json("POST", url, &headers, Some(payload), timeout_seconds);
+            let result = request_json("POST", url, &headers, Some(&payload), timeout_seconds);
             if crate::cancellation::cancelled() {
                 return Err("operation_cancelled".into());
             }
@@ -280,11 +281,71 @@ fn model_failure_for_transport(message: String) -> ModelFailure {
     }
 }
 
+fn provider_kind(url: &url::Url) -> Option<&'static str> {
+    match url.host_str()? {
+        "dashscope.aliyuncs.com" | "dashscope-intl.aliyuncs.com" | "dashscope-us.aliyuncs.com" => {
+            Some("qwen")
+        }
+        host if host.ends_with(".maas.aliyuncs.com") => Some("qwen"),
+        "open.bigmodel.cn" => Some("glm"),
+        "api.xiaomimimo.com"
+        | "token-plan-cn.xiaomimimo.com"
+        | "token-plan-sgp.xiaomimimo.com"
+        | "token-plan-ams.xiaomimimo.com" => Some("mimo"),
+        _ => None,
+    }
+}
+
 pub(crate) fn model_key_required(url: &url::Url) -> bool {
-    matches!(
-        url.host_str(),
-        Some("api.openai.com" | "api.deepseek.com" | "openrouter.ai")
-    )
+    provider_kind(url).is_some()
+        || matches!(
+            url.host_str(),
+            Some("api.openai.com" | "api.deepseek.com" | "openrouter.ai")
+        )
+}
+
+fn provider_payload(config: &ModelConfig, payload: &str) -> Result<String, String> {
+    let kind = url::Url::parse(&config.base_url)
+        .ok()
+        .and_then(|url| provider_kind(&url));
+    let Some(kind) = kind else {
+        return Ok(payload.to_string());
+    };
+    let mut value: serde_json::Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+    if let Some(tokens) = value
+        .as_object_mut()
+        .filter(|_| kind != "mimo")
+        .and_then(|v| v.remove("max_completion_tokens"))
+    {
+        value["max_tokens"] = tokens;
+    }
+    if kind == "qwen" && (config.model == "qwen-plus" || config.model.starts_with("qwen-plus-")) {
+        value["enable_thinking"] = serde_json::json!(false);
+    }
+    if kind == "glm" && config.model.eq_ignore_ascii_case("glm-4.7") {
+        value["thinking"] = serde_json::json!({"type":"disabled"});
+    }
+    if kind == "mimo"
+        && matches!(
+            config.model.as_str(),
+            "mimo-v2.6-pro" | "mimo-v2.6-flash" | "mimo-v2.6-pro-ultraspeed"
+        )
+    {
+        value["thinking"] = serde_json::json!({"type":"disabled"});
+    }
+    serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+fn provider_headers(config: &ModelConfig) -> Vec<(&'static str, String)> {
+    let mimo = url::Url::parse(&config.base_url)
+        .ok()
+        .and_then(|url| provider_kind(&url))
+        == Some("mimo");
+    if mimo {
+        vec![("api-key", config.api_key.clone())]
+    } else {
+        vec![("Authorization", format!("Bearer {}", config.api_key))]
+    }
 }
 
 pub fn build_model(config: &ModelConfig) -> Result<Box<dyn ModelClient>, String> {
@@ -705,7 +766,107 @@ fn unique_api_tool_name(name: &str, used: &BTreeSet<String>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::retry_delay_ms;
+    use super::{model_key_required, provider_payload, retry_delay_ms};
+
+    #[test]
+    fn qwen_glm_requests_use_documented_limits_and_non_thinking_defaults() {
+        for (base, model, flag) in [
+            (
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "qwen-plus",
+                "enable_thinking",
+            ),
+            (
+                "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "qwen-plus",
+                "enable_thinking",
+            ),
+            (
+                "https://open.bigmodel.cn/api/paas/v4",
+                "glm-4.7",
+                "thinking",
+            ),
+            (
+                "https://open.bigmodel.cn/api/coding/paas/v4",
+                "glm-4.7",
+                "thinking",
+            ),
+        ] {
+            let mut config = crate::config::AgentConfig::default().model;
+            config.base_url = base.into();
+            config.model = model.into();
+            assert!(model_key_required(&url::Url::parse(base).unwrap()));
+            let tools = serde_json::json!([{"type":"function","function":{"name":"shell_run"}}]);
+            let original = serde_json::json!({"max_completion_tokens":8192,"tools":tools,"messages":[{"role":"tool","tool_call_id":"call1","content":"done"}]});
+            let result: serde_json::Value =
+                serde_json::from_str(&provider_payload(&config, &original.to_string()).unwrap())
+                    .unwrap();
+            assert_eq!(result["max_tokens"], 8192);
+            assert!(result.get("max_completion_tokens").is_none());
+            assert_eq!(result["tools"], original["tools"]);
+            assert_eq!(result["messages"], original["messages"]);
+            if flag == "thinking" {
+                assert_eq!(result[flag]["type"], "disabled");
+            } else {
+                assert_eq!(result[flag], false);
+            }
+            config.model = "future-model".into();
+            let result: serde_json::Value =
+                serde_json::from_str(&provider_payload(&config, &original.to_string()).unwrap())
+                    .unwrap();
+            assert!(result.get(flag).is_none());
+        }
+    }
+
+    #[test]
+    fn mimo_preserves_completion_token_parameter_and_uses_its_auth_header() {
+        for base in [
+            "https://api.xiaomimimo.com/v1",
+            "https://token-plan-cn.xiaomimimo.com/v1",
+            "https://token-plan-sgp.xiaomimimo.com/v1",
+            "https://token-plan-ams.xiaomimimo.com/v1",
+        ] {
+            let mut config = crate::config::AgentConfig::default().model;
+            config.base_url = base.into();
+            config.model = "mimo-v2.6-pro".into();
+            config.api_key = "fixture-key".into();
+            assert!(model_key_required(&url::Url::parse(base).unwrap()));
+            assert_eq!(
+                super::provider_headers(&config),
+                vec![("api-key", "fixture-key".to_string())]
+            );
+            let result:serde_json::Value=serde_json::from_str(&provider_payload(&config,r#"{"max_completion_tokens":4096,"messages":[{"role":"user","content":"test"}]}"#).unwrap()).unwrap();
+            assert_eq!(result["max_completion_tokens"], 4096);
+            assert!(result.get("max_tokens").is_none());
+            assert_eq!(result["thinking"]["type"], "disabled");
+        }
+        let mut config = crate::config::AgentConfig::default().model;
+        config.base_url = "https://api.xiaomimimo.com.example/v1".into();
+        config.api_key = "fixture-key".into();
+        assert!(!model_key_required(
+            &url::Url::parse(&config.base_url).unwrap()
+        ));
+        assert_eq!(
+            super::provider_headers(&config),
+            vec![("Authorization", "Bearer fixture-key".to_string())]
+        );
+    }
+
+    #[test]
+    fn unrelated_and_lookalike_endpoints_keep_original_payload() {
+        let payload = r#"{"max_completion_tokens":10}"#;
+        for base in [
+            "https://api.openai.com/v1",
+            "https://open.bigmodel.cn.example/v1",
+            "https://dashscope.aliyuncs.com.example/v1",
+            "http://localhost:8000/v1",
+        ] {
+            let mut config = crate::config::AgentConfig::default().model;
+            config.base_url = base.into();
+            config.model = "qwen-plus".into();
+            assert_eq!(provider_payload(&config, payload).unwrap(), payload);
+        }
+    }
 
     #[test]
     fn retry_delay_uses_deterministic_exponential_backoff() {
